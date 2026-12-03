@@ -2,7 +2,11 @@ import { useState, useEffect } from 'react';
 import { Navbar } from './components/Navbar';
 import { useRouter } from './lib/router';
 import { isSupabaseClientConfigured, resolveBackendMode } from './lib/supabase';
-import { clearStoredAccessSession } from './lib/api';
+import {
+  getPortalUnlockedStorage,
+  setPortalUnlockedStorage,
+  signOutAccessSession,
+} from './lib/api';
 import { CalculatorPage } from './pages/CalculatorPage';
 import { CoursesPage } from './pages/CoursesPage';
 import { CourseReviewPage } from './pages/CourseReviewPage';
@@ -11,15 +15,13 @@ import { GuidesPage } from './pages/GuidesPage';
 import { GuideDetailPage } from './pages/GuideDetailPage';
 import { AdminPage } from './pages/AdminPage';
 
-const PORTAL_UNLOCK_KEY = 'calculator_portal_unlocked';
-
 export default function App() {
   const { pathname, navigate } = useRouter();
   const [backendConfigured, setBackendConfigured] = useState(
     isSupabaseClientConfigured
   );
-  const [portalUnlocked, setPortalUnlocked] = useState(
-    () => sessionStorage.getItem(PORTAL_UNLOCK_KEY) === '1'
+  const [portalUnlocked, setPortalUnlocked] = useState(() =>
+    getPortalUnlockedStorage()
   );
   const [, setGuidesAuthorized] = useState(false);
 
@@ -67,14 +69,14 @@ export default function App() {
     : [];
 
   const handleUnlockPortal = () => {
-    sessionStorage.setItem(PORTAL_UNLOCK_KEY, '1');
+    setPortalUnlockedStorage(true);
     setPortalUnlocked(true);
     navigate('/guides');
   };
 
   const handleLockAll = () => {
-    sessionStorage.removeItem(PORTAL_UNLOCK_KEY);
-    clearStoredAccessSession();
+    setPortalUnlockedStorage(false);
+    void signOutAccessSession();
     setPortalUnlocked(false);
     setGuidesAuthorized(false);
     navigate('/');

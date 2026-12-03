@@ -28,6 +28,8 @@ export interface AccessCodeRecord {
   is_active: boolean;
   expires_at: string | null;
   used_at: string | null;
+  bound_at?: string | null;
+  is_browser_bound?: boolean;
   revoked_at: string | null;
   created_at: string;
 }

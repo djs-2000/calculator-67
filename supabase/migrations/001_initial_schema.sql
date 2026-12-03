@@ -45,16 +45,19 @@ CREATE TABLE IF NOT EXISTS public.access_codes (
   is_active boolean NOT NULL DEFAULT true,
   expires_at timestamptz,
   used_at timestamptz,
+  bound_browser_hash text,
+  bound_at timestamptz,
   revoked_at timestamptz,
   created_by uuid REFERENCES auth.users(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
--- 5. Expiring visitor sessions tied to a specific access code
+-- 5. Expiring visitor sessions tied to a specific access code and browser
 CREATE TABLE IF NOT EXISTS public.access_sessions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   token_hash text NOT NULL UNIQUE,
   access_code_id uuid NOT NULL REFERENCES public.access_codes(id) ON DELETE CASCADE,
+  browser_hash text,
   expires_at timestamptz NOT NULL,
   revoked_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now()
@@ -193,6 +196,11 @@ ON CONFLICT (slug) DO NOTHING;
 INSERT INTO public.games (slug, title, description, category_id, thumbnail_url, play_mode, embed_url, external_url, is_active)
 SELECT 'drivemad-kinematics', 'Drive Mad — Torque Equilibrium & Suspension Lab', 'Rigid-body mechanics simulation investigating rotational torque, center-of-mass balance, suspension impulse damping, and wheel-surface static friction across irregular terrain.', id, '', 'embed', '/modules/drive-mad/index.html', NULL, true
 FROM public.game_categories WHERE slug = 'physics-motion'
+ON CONFLICT (slug) DO NOTHING;
+
+INSERT INTO public.games (slug, title, description, category_id, thumbnail_url, play_mode, embed_url, external_url, is_active)
+SELECT 'geometrydash-kinematics', 'Geometry Dash — Periodic Kinematics & Harmonic Timing Lab', 'Discrete-interval kinematics simulation examining periodic rhythmic synchronization, constant horizontal phase velocity, and ballistic vertical impulse trajectories.', id, '', 'embed', '/modules/geometry-dash/index.html', NULL, true
+FROM public.game_categories WHERE slug = 'sequence-timing'
 ON CONFLICT (slug) DO NOTHING;
 
 INSERT INTO public.app_settings (key, value) VALUES

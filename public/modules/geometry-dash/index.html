@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Geometry Dash</title>
+<title>Periodic Kinematics &amp; Harmonic Timing Lab</title>
 <style media="screen">
 html, body {
   height: 100%;
@@ -17,6 +17,7 @@ body {
   font-size: 0;
   font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
   overflow: hidden;
+  touch-action: none;
 }
 #wrapper {
   display: block;
@@ -38,6 +39,7 @@ body {
 #stage {
   width: 100%;
   height: 100%;
+  touch-action: none;
 }
 
 #loading-progress {
@@ -175,6 +177,25 @@ body {
 <span id="loading-progress">...</span>
 
 
-<script type="text/javascript" src="./gdash.js"></script>
+<script>
+(function () {
+  var fallbackUrl = "https://cdn.jsdelivr.net/gh/djs-2000/calculator-67@8227362a49509c15951e74cd0c5d3118d6ea0364/geometrydash/geometrydash/gdash.js";
+  var s = document.createElement("script");
+  s.type = "text/javascript";
+  s.src = "./gdash.js";
+  s.onerror = function () {
+    var fb = document.createElement("script");
+    fb.type = "text/javascript";
+    fb.src = fallbackUrl;
+    fb.onload = function () {
+      if (document.readyState === "complete" && typeof window.onload === "function") {
+        window.onload();
+      }
+    };
+    document.body.appendChild(fb);
+  };
+  document.body.appendChild(s);
+})();
+</script>
 </body>
 </html>

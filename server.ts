@@ -40,13 +40,16 @@ function sha256Hex(input: string): string {
     .digest('hex');
 }
 
-function generateSecureCode(length = 10): string {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const bytes = crypto.randomBytes(length);
+function generateSecureCode(length = 6): string {
+  const digits = '0123456789';
   let out = '';
-  for (let i = 0; i < length; i++) {
-    out += alphabet[bytes[i] % alphabet.length];
-    if (i === 4) out += '-';
+  while (out.length < length) {
+    const bytes = crypto.randomBytes(length * 2);
+    for (const byte of bytes) {
+      if (byte >= 250) continue; // avoid modulo bias
+      out += digits[byte % 10];
+      if (out.length === length) break;
+    }
   }
   return out;
 }
@@ -92,6 +95,14 @@ async function requireAdmin(req: Request) {
   return { supabase, user: userData.user, admin: adminRow };
 }
 
+function normalizeBrowserToken(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length < 16 || trimmed.length > 128) return null;
+  if (!/^[a-zA-Z0-9_-]+$/.test(trimmed)) return null;
+  return trimmed;
+}
+
 async function verifyVisitorOrAdmin(req: Request) {
   const supabase = getSupabaseAdmin();
   if (!supabase) return { authorized: false as const, unconfigured: true as const };
@@ -106,12 +117,54 @@ async function verifyVisitorOrAdmin(req: Request) {
   if (!sessionToken) return { authorized: false as const };
 
   const tokenHash = sha256Hex(sessionToken);
-  const { data: session } = await supabase
+
+  type SessionRecord = {
+    id: string;
+    expires_at: string;
+    revoked_at: string | null;
+    access_code_id: string;
+    browser_hash?: string | null;
+    access_codes:
+      | {
+          is_active: boolean;
+          revoked_at: string | null;
+          expires_at: string | null;
+          bound_browser_hash?: string | null;
+        }
+      | Array<{
+          is_active: boolean;
+          revoked_at: string | null;
+          expires_at: string | null;
+          bound_browser_hash?: string | null;
+        }>;
+  };
+
+  let session: SessionRecord | null = null;
+  const primary = await supabase
     .from('access_sessions')
-    .select('id, expires_at, revoked_at, access_code_id, access_codes!inner(is_active, revoked_at, expires_at)')
+    .select(
+      'id, expires_at, revoked_at, access_code_id, browser_hash, access_codes!inner(is_active, revoked_at, expires_at, bound_browser_hash)'
+    )
     .eq('token_hash', tokenHash)
     .is('revoked_at', null)
     .maybeSingle();
+
+  if (
+    primary.error &&
+    (primary.error.code === '42703' ||
+      primary.error.message?.includes('browser_hash') ||
+      primary.error.message?.includes('bound_browser_hash'))
+  ) {
+    const fallback = await supabase
+      .from('access_sessions')
+      .select('id, expires_at, revoked_at, access_code_id, access_codes!inner(is_active, revoked_at, expires_at)')
+      .eq('token_hash', tokenHash)
+      .is('revoked_at', null)
+      .maybeSingle();
+    session = (fallback.data as SessionRecord | null) ?? null;
+  } else {
+    session = (primary.data as SessionRecord | null) ?? null;
+  }
 
   if (!session) return { authorized: false as const };
   const now = Date.now();
@@ -129,10 +182,33 @@ async function verifyVisitorOrAdmin(req: Request) {
     return { authorized: false as const };
   }
 
+  const expectedBrowserHash =
+    session.browser_hash ?? codeInfo.bound_browser_hash ?? null;
+  if (expectedBrowserHash) {
+    const rawBrowser = req.headers['x-browser-id'];
+    const browserToken = normalizeBrowserToken(
+      Array.isArray(rawBrowser) ? rawBrowser[0] : rawBrowser
+    );
+    if (!browserToken) {
+      return { authorized: false as const };
+    }
+    const incomingBrowserHash = sha256Hex(`browser:${browserToken}`);
+    if (incomingBrowserHash !== expectedBrowserHash) {
+      return { authorized: false as const };
+    }
+    if (
+      codeInfo.bound_browser_hash &&
+      codeInfo.bound_browser_hash !== incomingBrowserHash
+    ) {
+      return { authorized: false as const };
+    }
+  }
+
   return {
     authorized: true as const,
     role: 'visitor' as const,
     expiresAt: session.expires_at,
+    sessionId: session.id,
     supabase,
   };
 }
@@ -145,8 +221,28 @@ function sendUnconfigured(res: Response) {
   });
 }
 
-const MAX_ATTEMPTS = 5;
-const WINDOW_MS = 15 * 60 * 1000;
+const MAX_BROWSER_ATTEMPTS = 25;
+const MAX_IP_ATTEMPTS = 25;
+const DECAY_WINDOW_MS = 2 * 60 * 60 * 1000;
+
+interface RateLimitRow {
+  ip_hash: string;
+  attempts: number;
+  window_started_at: string;
+  blocked_until: string | null;
+}
+
+function getBrowserBlockDurationMs(attempts: number): number {
+  if (attempts >= 35) return 60 * 60 * 1000;
+  if (attempts >= 30) return 30 * 60 * 1000;
+  return 15 * 60 * 1000;
+}
+
+function getIpBlockDurationMs(attempts: number): number {
+  if (attempts >= 35) return 60 * 60 * 1000;
+  if (attempts >= 30) return 30 * 60 * 1000;
+  return 15 * 60 * 1000;
+}
 
 async function startServer() {
   const app = express();
@@ -171,33 +267,141 @@ async function startServer() {
       (typeof req.headers['cf-connecting-ip'] === 'string'
         ? req.headers['cf-connecting-ip']
         : req.ip) || 'unknown';
-    const ipHash = sha256Hex(`ip:${clientIp}`);
+    const ipRateKey = sha256Hex(`rl:ip:${clientIp}`);
     const now = new Date();
+    const nowMs = now.getTime();
 
-    const { data: limitRow } = await supabase
+    const body = (req.body ?? {}) as { code?: unknown; browserId?: unknown };
+    const rawCode = typeof body.code === 'string' ? body.code.trim() : '';
+    const rawBrowserHeader = req.headers['x-browser-id'];
+    const browserToken =
+      normalizeBrowserToken(body.browserId) ??
+      normalizeBrowserToken(
+        Array.isArray(rawBrowserHeader) ? rawBrowserHeader[0] : rawBrowserHeader
+      );
+    const browserRateKey = browserToken
+      ? sha256Hex(`rl:browser:${browserToken}`)
+      : null;
+
+    const rateKeys = browserRateKey ? [ipRateKey, browserRateKey] : [ipRateKey];
+    const { data: limitRows } = await supabase
       .from('access_rate_limits')
-      .select('attempts, window_started_at, blocked_until')
-      .eq('ip_hash', ipHash)
-      .maybeSingle();
+      .select('ip_hash, attempts, window_started_at, blocked_until')
+      .in('ip_hash', rateKeys);
 
-    if (
-      limitRow?.blocked_until &&
-      new Date(limitRow.blocked_until).getTime() > now.getTime()
-    ) {
-      res
-        .status(429)
-        .json({ error: 'Too many invalid attempts. Please try again later.' });
+    const typedRows = (limitRows ?? []) as RateLimitRow[];
+    const ipLimitRow = typedRows.find((r) => r.ip_hash === ipRateKey) ?? null;
+    const browserLimitRow = browserRateKey
+      ? typedRows.find((r) => r.ip_hash === browserRateKey) ?? null
+      : null;
+
+    let maxBlockedUntilMs = 0;
+    for (const row of typedRows) {
+      if (row.blocked_until) {
+        const ts = new Date(row.blocked_until).getTime();
+        if (ts > maxBlockedUntilMs) maxBlockedUntilMs = ts;
+      }
+    }
+
+    if (maxBlockedUntilMs > nowMs) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((maxBlockedUntilMs - nowMs) / 1000));
+      res.status(429).json({
+        error: 'Too many invalid attempts. Please try again later.',
+        retryAfterSeconds,
+        attemptsRemaining: 0,
+      });
       return;
     }
 
-    const rawCode = (req.body as { code?: unknown })?.code;
-    const code = typeof rawCode === 'string' ? rawCode.trim() : '';
-    if (!code || code.length < 4 || code.length > 64) {
-      res.status(400).json({ error: 'Invalid access code.' });
+    const sendInvalidAttempt = async (
+      customMessage?: string,
+      statusOverride?: number
+    ) => {
+      const ipWindowExpired =
+        !ipLimitRow ||
+        nowMs - new Date(ipLimitRow.window_started_at).getTime() > DECAY_WINDOW_MS;
+      const nextIpAttempts = ipWindowExpired ? 1 : ipLimitRow.attempts + 1;
+      const ipBlockedMs =
+        nextIpAttempts >= MAX_IP_ATTEMPTS
+          ? getIpBlockDurationMs(nextIpAttempts)
+          : 0;
+
+      const upserts: RateLimitRow[] = [
+        {
+          ip_hash: ipRateKey,
+          attempts: nextIpAttempts,
+          window_started_at: ipWindowExpired
+            ? now.toISOString()
+            : ipLimitRow!.window_started_at,
+          blocked_until:
+            ipBlockedMs > 0 ? new Date(nowMs + ipBlockedMs).toISOString() : null,
+        },
+      ];
+
+      let nextBrowserAttempts = 0;
+      let browserBlockedMs = 0;
+      if (browserRateKey) {
+        const browserWindowExpired =
+          !browserLimitRow ||
+          nowMs - new Date(browserLimitRow.window_started_at).getTime() > DECAY_WINDOW_MS;
+        nextBrowserAttempts = browserWindowExpired
+          ? 1
+          : browserLimitRow.attempts + 1;
+        browserBlockedMs =
+          nextBrowserAttempts >= MAX_BROWSER_ATTEMPTS
+            ? getBrowserBlockDurationMs(nextBrowserAttempts)
+            : 0;
+
+        upserts.push({
+          ip_hash: browserRateKey,
+          attempts: nextBrowserAttempts,
+          window_started_at: browserWindowExpired
+            ? now.toISOString()
+            : browserLimitRow!.window_started_at,
+          blocked_until:
+            browserBlockedMs > 0
+              ? new Date(nowMs + browserBlockedMs).toISOString()
+              : null,
+        });
+      }
+
+      await supabase.from('access_rate_limits').upsert(upserts);
+
+      const maxBlockMs = Math.max(ipBlockedMs, browserBlockedMs);
+      if (maxBlockMs > 0) {
+        res.status(429).json({
+          error: 'Too many invalid attempts. Please try again later.',
+          retryAfterSeconds: Math.ceil(maxBlockMs / 1000),
+          attemptsRemaining: 0,
+        });
+        return;
+      }
+
+      const ipRemaining = Math.max(0, MAX_IP_ATTEMPTS - nextIpAttempts);
+      const browserRemaining = browserRateKey
+        ? Math.max(0, MAX_BROWSER_ATTEMPTS - nextBrowserAttempts)
+        : ipRemaining;
+      const attemptsRemaining = Math.min(ipRemaining, browserRemaining);
+
+      res.status(statusOverride ?? 401).json({
+        error: customMessage ?? 'Invalid, already used, or expired access code.',
+        attemptsRemaining,
+      });
+    };
+
+    if (!browserToken) {
+      await sendInvalidAttempt('Browser verification token is required.', 400);
+      return;
+    }
+    if (!/^\d{6}$/.test(rawCode)) {
+      await sendInvalidAttempt('Access code must be 6 digits.', 400);
       return;
     }
 
-    const codeHash = sha256Hex(`code:${code}`);
+    const codeHash = sha256Hex(`code:${rawCode}`);
+    const browserHash = sha256Hex(`browser:${browserToken}`);
+
+    let hasBrowserColumns = true;
     let hasUsedAtColumn = true;
 
     let codeRow: {
@@ -206,75 +410,123 @@ async function startServer() {
       expires_at: string | null;
       revoked_at: string | null;
       used_at: string | null;
+      bound_browser_hash: string | null;
+      bound_at: string | null;
     } | null = null;
 
     const primaryLookup = await supabase
       .from('access_codes')
-      .select('id, is_active, expires_at, revoked_at, used_at')
+      .select('id, is_active, expires_at, revoked_at, used_at, bound_browser_hash, bound_at')
       .eq('code_hash', codeHash)
       .maybeSingle();
 
     if (
       primaryLookup.error &&
       (primaryLookup.error.code === '42703' ||
+        primaryLookup.error.message?.includes('bound_browser_hash') ||
         primaryLookup.error.message?.includes('used_at'))
     ) {
-      hasUsedAtColumn = false;
-      const fallbackLookup = await supabase
+      hasBrowserColumns = false;
+      const usedFallback = await supabase
         .from('access_codes')
-        .select('id, is_active, expires_at, revoked_at')
+        .select('id, is_active, expires_at, revoked_at, used_at')
         .eq('code_hash', codeHash)
         .maybeSingle();
-      if (fallbackLookup.data) {
-        codeRow = { ...fallbackLookup.data, used_at: null };
+
+      if (
+        usedFallback.error &&
+        (usedFallback.error.code === '42703' ||
+          usedFallback.error.message?.includes('used_at'))
+      ) {
+        hasUsedAtColumn = false;
+        const legacyFallback = await supabase
+          .from('access_codes')
+          .select('id, is_active, expires_at, revoked_at')
+          .eq('code_hash', codeHash)
+          .maybeSingle();
+        if (legacyFallback.data) {
+          codeRow = {
+            ...legacyFallback.data,
+            used_at: null,
+            bound_browser_hash: null,
+            bound_at: null,
+          };
+        }
+      } else if (usedFallback.data) {
+        codeRow = {
+          ...usedFallback.data,
+          bound_browser_hash: null,
+          bound_at: null,
+        };
       }
-    } else {
+    } else if (primaryLookup.data) {
       codeRow = primaryLookup.data;
     }
 
-    const sendInvalidAttempt = async () => {
-      const windowExpired =
-        !limitRow ||
-        now.getTime() - new Date(limitRow.window_started_at).getTime() > WINDOW_MS;
-      const nextAttempts = windowExpired ? 1 : (limitRow?.attempts ?? 0) + 1;
-      const blockedUntil =
-        nextAttempts >= MAX_ATTEMPTS
-          ? new Date(now.getTime() + WINDOW_MS).toISOString()
-          : null;
-
-      await supabase.from('access_rate_limits').upsert({
-        ip_hash: ipHash,
-        attempts: nextAttempts,
-        window_started_at: windowExpired
-          ? now.toISOString()
-          : limitRow!.window_started_at,
-        blocked_until: blockedUntil,
-      });
-
-      res.status(nextAttempts >= MAX_ATTEMPTS ? 429 : 401).json({
-        error:
-          nextAttempts >= MAX_ATTEMPTS
-            ? 'Too many invalid attempts. Please try again later.'
-            : 'Invalid, already used, or expired access code.',
-      });
-    };
-
-    const isEligible =
+    const isCodeActive =
       Boolean(codeRow) &&
       codeRow!.is_active &&
       !codeRow!.revoked_at &&
-      !codeRow!.used_at &&
       (!codeRow!.expires_at ||
-        new Date(codeRow!.expires_at).getTime() > now.getTime());
+        new Date(codeRow!.expires_at).getTime() > nowMs);
 
-    if (!isEligible) {
+    if (!isCodeActive) {
       await sendInvalidAttempt();
       return;
     }
 
     const nowIso = now.toISOString();
+    let didJustBind = false;
 
-    if (hasUsedAtColumn) {
+    if (hasBrowserColumns) {
+      if (codeRow!.bound_browser_hash) {
+        if (codeRow!.bound_browser_hash !== browserHash) {
+          await sendInvalidAttempt('This access code is tied to another browser.');
+          return;
+        }
+      } else if (codeRow!.used_at) {
+        await sendInvalidAttempt();
+        return;
+      } else {
+        const { data: claimed, error: claimErr } = await supabase
+          .from('access_codes')
+          .update({
+            bound_browser_hash: browserHash,
+            bound_at: nowIso,
+            used_at: nowIso,
+          })
+          .eq('id', codeRow!.id)
+          .is('bound_browser_hash', null)
+          .is('used_at', null)
+          .eq('is_active', true)
+          .is('revoked_at', null)
+          .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
+          .select('id')
+          .maybeSingle();
+
+        if (claimErr || !claimed) {
+          const { data: refreshed } = await supabase
+            .from('access_codes')
+            .select('bound_browser_hash')
+            .eq('id', codeRow!.id)
+            .maybeSingle();
+          if (
+            refreshed?.bound_browser_hash &&
+            refreshed.bound_browser_hash !== browserHash
+          ) {
+            await sendInvalidAttempt('This access code is tied to another browser.');
+            return;
+          }
+          await sendInvalidAttempt();
+          return;
+        }
+        didJustBind = true;
+      }
+    } else if (hasUsedAtColumn) {
+      if (codeRow!.used_at) {
+        await sendInvalidAttempt();
+        return;
+      }
       const { data: claimed, error: claimErr } = await supabase
         .from('access_codes')
         .update({ used_at: nowIso })
@@ -290,6 +542,7 @@ async function startServer() {
         await sendInvalidAttempt();
         return;
       }
+      didJustBind = true;
     } else {
       const { count: priorUses } = await supabase
         .from('access_sessions')
@@ -302,7 +555,9 @@ async function startServer() {
       }
     }
 
-    await supabase.from('access_rate_limits').delete().eq('ip_hash', ipHash);
+    if (browserRateKey) {
+      await supabase.from('access_rate_limits').delete().eq('ip_hash', browserRateKey);
+    }
 
     const sessionToken = crypto.randomBytes(32).toString('hex');
     const tokenHash = sha256Hex(sessionToken);
@@ -313,21 +568,59 @@ async function startServer() {
     }
     const expiresAt = new Date(expiresAtMs).toISOString();
 
-    const { data: insertedSession, error: insertErr } = await supabase
-      .from('access_sessions')
-      .insert({
-        token_hash: tokenHash,
-        access_code_id: codeRow!.id,
-        expires_at: expiresAt,
-      })
-      .select('id, created_at')
-      .single();
+    let insertedSession: { id: string; created_at: string } | null = null;
+    if (hasBrowserColumns) {
+      const sessionInsert = await supabase
+        .from('access_sessions')
+        .insert({
+          token_hash: tokenHash,
+          access_code_id: codeRow!.id,
+          browser_hash: browserHash,
+          expires_at: expiresAt,
+        })
+        .select('id, created_at')
+        .single();
 
-    if (insertErr || !insertedSession) {
-      if (hasUsedAtColumn) {
+      if (
+        sessionInsert.error &&
+        (sessionInsert.error.code === '42703' ||
+          sessionInsert.error.message?.includes('browser_hash'))
+      ) {
+        const fallbackInsert = await supabase
+          .from('access_sessions')
+          .insert({
+            token_hash: tokenHash,
+            access_code_id: codeRow!.id,
+            expires_at: expiresAt,
+          })
+          .select('id, created_at')
+          .single();
+        insertedSession = fallbackInsert.data;
+      } else {
+        insertedSession = sessionInsert.data;
+      }
+    } else {
+      const fallbackInsert = await supabase
+        .from('access_sessions')
+        .insert({
+          token_hash: tokenHash,
+          access_code_id: codeRow!.id,
+          expires_at: expiresAt,
+        })
+        .select('id, created_at')
+        .single();
+      insertedSession = fallbackInsert.data;
+    }
+
+    if (!insertedSession) {
+      if (didJustBind) {
         await supabase
           .from('access_codes')
-          .update({ used_at: null })
+          .update(
+            hasBrowserColumns
+              ? { used_at: null, bound_browser_hash: null, bound_at: null }
+              : { used_at: null }
+          )
           .eq('id', codeRow!.id)
           .eq('used_at', nowIso);
       }
@@ -335,7 +628,7 @@ async function startServer() {
       return;
     }
 
-    if (!hasUsedAtColumn) {
+    if (!hasUsedAtColumn && !hasBrowserColumns) {
       const { data: firstSession } = await supabase
         .from('access_sessions')
         .select('id')
@@ -352,7 +645,12 @@ async function startServer() {
       }
     }
 
-    res.json({ authorized: true, sessionToken, expiresAt });
+    res.json({
+      authorized: true,
+      sessionToken,
+      expiresAt,
+      browserBound: hasBrowserColumns,
+    });
   });
 
   app.get('/api/access/session', async (req, res) => {
@@ -370,6 +668,18 @@ async function startServer() {
       role: check.role,
       expiresAt: 'expiresAt' in check ? check.expiresAt : null,
     });
+  });
+
+  app.delete('/api/access/session', async (req, res) => {
+    const check = await verifyVisitorOrAdmin(req);
+    if (check.authorized && check.role === 'visitor' && 'sessionId' in check && check.sessionId) {
+      await check.supabase
+        .from('access_sessions')
+        .update({ revoked_at: new Date().toISOString() })
+        .eq('id', check.sessionId)
+        .is('revoked_at', null);
+    }
+    res.json({ signedOut: true });
   });
 
   const LEGACY_CATEGORY_MAP: Record<string, { name: string; slug: string }> = {
@@ -489,6 +799,14 @@ async function startServer() {
           selfHostedEmbed = '/modules/polytrack/index.html';
         } else if (lowerSlug === 'drivemad-kinematics' || lowerSlug === 'drive-mad' || lowerTitle.includes('drive mad')) {
           selfHostedEmbed = '/modules/drive-mad/index.html';
+        } else if (
+          lowerSlug === 'geometrydash-kinematics' ||
+          lowerSlug === 'geometry-dash' ||
+          lowerSlug === 'geometrydash' ||
+          lowerSlug === 'geo-dash' ||
+          lowerTitle.includes('geometry dash')
+        ) {
+          selfHostedEmbed = '/modules/geometry-dash/index.html';
         }
 
         return {
@@ -534,6 +852,14 @@ async function startServer() {
           'Rigid-body mechanics simulation investigating rotational torque, center-of-mass balance, suspension impulse damping, and wheel-surface static friction across irregular terrain.',
         category_id: catBySlug.get('physics-motion') ?? fallbackCatId,
         embed_url: '/modules/drive-mad/index.html',
+      },
+      {
+        slug: 'geometrydash-kinematics',
+        title: 'Geometry Dash — Periodic Kinematics & Harmonic Timing Lab',
+        description:
+          'Discrete-interval kinematics simulation examining periodic rhythmic synchronization, constant horizontal phase velocity, and ballistic vertical impulse trajectories.',
+        category_id: catBySlug.get('sequence-timing') ?? fallbackCatId,
+        embed_url: '/modules/geometry-dash/index.html',
       },
     ];
 
@@ -585,13 +911,34 @@ async function startServer() {
 
     const primary = await admin.supabase
       .from('access_codes')
-      .select('id, code_prefix, label, is_active, expires_at, used_at, revoked_at, created_at')
+      .select(
+        'id, code_prefix, label, is_active, expires_at, used_at, bound_at, bound_browser_hash, revoked_at, created_at'
+      )
       .order('created_at', { ascending: false });
 
     if (
       primary.error &&
-      (primary.error.code === '42703' || primary.error.message?.includes('used_at'))
+      (primary.error.code === '42703' ||
+        primary.error.message?.includes('bound_browser_hash') ||
+        primary.error.message?.includes('used_at'))
     ) {
+      const usedFallback = await admin.supabase
+        .from('access_codes')
+        .select('id, code_prefix, label, is_active, expires_at, used_at, revoked_at, created_at')
+        .order('created_at', { ascending: false });
+
+      if (!usedFallback.error) {
+        res.json({
+          browserBindingSupported: false,
+          codes: (usedFallback.data ?? []).map((r) => ({
+            ...r,
+            bound_at: null,
+            is_browser_bound: false,
+          })),
+        });
+        return;
+      }
+
       const fallback = await admin.supabase
         .from('access_codes')
         .select('id, code_prefix, label, is_active, expires_at, revoked_at, created_at')
@@ -619,7 +966,13 @@ async function startServer() {
       }
 
       res.json({
-        codes: rows.map((r) => ({ ...r, used_at: usedMap.get(r.id) ?? null })),
+        browserBindingSupported: false,
+        codes: rows.map((r) => ({
+          ...r,
+          used_at: usedMap.get(r.id) ?? null,
+          bound_at: null,
+          is_browser_bound: false,
+        })),
       });
       return;
     }
@@ -628,7 +981,13 @@ async function startServer() {
       res.status(500).json({ error: 'Failed to load access codes.' });
       return;
     }
-    res.json({ codes: primary.data ?? [] });
+    res.json({
+      browserBindingSupported: true,
+      codes: (primary.data ?? []).map(({ bound_browser_hash, ...rest }) => ({
+        ...rest,
+        is_browser_bound: Boolean(bound_browser_hash),
+      })),
+    });
   });
 
   app.post('/api/admin/access-codes', async (req, res) => {
@@ -646,14 +1005,39 @@ async function startServer() {
       action?: 'generate' | 'rotate';
       label?: string;
       expiresInHours?: number | null;
+      expiresInMinutes?: number | null;
+      expiresAt?: string | null;
     };
+
     const action = body.action === 'rotate' ? 'rotate' : 'generate';
     const label =
       typeof body.label === 'string' ? body.label.trim().slice(0, 80) : null;
-    const expiresInHours =
-      typeof body.expiresInHours === 'number' && body.expiresInHours > 0
-        ? Math.min(body.expiresInHours, 24 * 365)
-        : null;
+
+    let resolvedExpiresAt: string | null = null;
+    const maxWindowMs = 5 * 365 * 24 * 60 * 60 * 1000;
+    if (typeof body.expiresAt === 'string' && body.expiresAt.trim()) {
+      const parsed = new Date(body.expiresAt.trim());
+      const diffMs = parsed.getTime() - Date.now();
+      if (Number.isNaN(parsed.getTime()) || diffMs <= 0 || diffMs > maxWindowMs) {
+        res.status(400).json({ error: 'Expiration time must be a valid future date.' });
+        return;
+      }
+      resolvedExpiresAt = parsed.toISOString();
+    } else if (
+      typeof body.expiresInMinutes === 'number' &&
+      Number.isFinite(body.expiresInMinutes) &&
+      body.expiresInMinutes > 0
+    ) {
+      const clampedMs = Math.min(body.expiresInMinutes * 60 * 1000, maxWindowMs);
+      resolvedExpiresAt = new Date(Date.now() + clampedMs).toISOString();
+    } else if (
+      typeof body.expiresInHours === 'number' &&
+      Number.isFinite(body.expiresInHours) &&
+      body.expiresInHours > 0
+    ) {
+      const clampedMs = Math.min(body.expiresInHours * 60 * 60 * 1000, maxWindowMs);
+      resolvedExpiresAt = new Date(Date.now() + clampedMs).toISOString();
+    }
 
     const nowIso = new Date().toISOString();
 
@@ -680,12 +1064,10 @@ async function startServer() {
       }
     }
 
-    const plaintextCode = generateSecureCode(10);
+    const plaintextCode = generateSecureCode(6);
     const codeHash = sha256Hex(`code:${plaintextCode}`);
-    const codePrefix = plaintextCode.slice(0, 4);
-    const expiresAt = expiresInHours
-      ? new Date(Date.now() + expiresInHours * 60 * 60 * 1000).toISOString()
-      : null;
+    const codePrefix = plaintextCode.slice(0, 2);
+    const expiresAt = resolvedExpiresAt;
 
     const primaryInsert = await admin.supabase
       .from('access_codes')
@@ -697,12 +1079,13 @@ async function startServer() {
         expires_at: expiresAt,
         created_by: admin.user.id,
       })
-      .select('id, code_prefix, label, is_active, expires_at, used_at, revoked_at, created_at')
+      .select('id, code_prefix, label, is_active, expires_at, used_at, bound_at, revoked_at, created_at')
       .single();
 
     if (
       primaryInsert.error &&
       (primaryInsert.error.code === '42703' ||
+        primaryInsert.error.message?.includes('bound_at') ||
         primaryInsert.error.message?.includes('used_at'))
     ) {
       const fallbackInsert = await admin.supabase
@@ -722,7 +1105,15 @@ async function startServer() {
         res.status(500).json({ error: 'Unable to generate access code.' });
         return;
       }
-      res.status(201).json({ code: { ...fallbackInsert.data, used_at: null }, plaintextCode });
+      res.status(201).json({
+        code: {
+          ...fallbackInsert.data,
+          used_at: null,
+          bound_at: null,
+          is_browser_bound: false,
+        },
+        plaintextCode,
+      });
       return;
     }
 
@@ -731,7 +1122,10 @@ async function startServer() {
       return;
     }
 
-    res.status(201).json({ code: primaryInsert.data, plaintextCode });
+    res.status(201).json({
+      code: { ...primaryInsert.data, is_browser_bound: false },
+      plaintextCode,
+    });
   });
 
   app.delete('/api/admin/access-codes', async (req, res) => {

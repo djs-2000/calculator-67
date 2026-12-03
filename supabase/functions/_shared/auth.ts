@@ -56,6 +56,14 @@ export async function requireAdmin(req: Request) {
   return { supabase, user: userData.user, admin: adminRow };
 }
 
+export function normalizeBrowserToken(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length < 16 || trimmed.length > 128) return null;
+  if (!/^[a-zA-Z0-9_-]+$/.test(trimmed)) return null;
+  return trimmed;
+}
+
 export async function verifyVisitorOrAdmin(req: Request) {
   const adminCtx = await requireAdmin(req);
   if (adminCtx) {
@@ -68,12 +76,53 @@ export async function verifyVisitorOrAdmin(req: Request) {
   const supabase = getAdminClient();
   const tokenHash = await sha256Hex(sessionToken);
 
-  const { data: session } = await supabase
+  type SessionRecord = {
+    id: string;
+    expires_at: string;
+    revoked_at: string | null;
+    access_code_id: string;
+    browser_hash?: string | null;
+    access_codes:
+      | {
+          is_active: boolean;
+          revoked_at: string | null;
+          expires_at: string | null;
+          bound_browser_hash?: string | null;
+        }
+      | Array<{
+          is_active: boolean;
+          revoked_at: string | null;
+          expires_at: string | null;
+          bound_browser_hash?: string | null;
+        }>;
+  };
+
+  let session: SessionRecord | null = null;
+  const primary = await supabase
     .from('access_sessions')
-    .select('id, expires_at, revoked_at, access_code_id, access_codes!inner(is_active, revoked_at, expires_at)')
+    .select(
+      'id, expires_at, revoked_at, access_code_id, browser_hash, access_codes!inner(is_active, revoked_at, expires_at, bound_browser_hash)'
+    )
     .eq('token_hash', tokenHash)
     .is('revoked_at', null)
     .maybeSingle();
+
+  if (
+    primary.error &&
+    (primary.error.code === '42703' ||
+      primary.error.message?.includes('browser_hash') ||
+      primary.error.message?.includes('bound_browser_hash'))
+  ) {
+    const fallback = await supabase
+      .from('access_sessions')
+      .select('id, expires_at, revoked_at, access_code_id, access_codes!inner(is_active, revoked_at, expires_at)')
+      .eq('token_hash', tokenHash)
+      .is('revoked_at', null)
+      .maybeSingle();
+    session = (fallback.data as SessionRecord | null) ?? null;
+  } else {
+    session = (primary.data as SessionRecord | null) ?? null;
+  }
 
   if (!session) return { authorized: false as const };
 
@@ -92,10 +141,30 @@ export async function verifyVisitorOrAdmin(req: Request) {
     return { authorized: false as const };
   }
 
+  const expectedBrowserHash =
+    session.browser_hash ?? codeInfo.bound_browser_hash ?? null;
+  if (expectedBrowserHash) {
+    const browserToken = normalizeBrowserToken(req.headers.get('x-browser-id'));
+    if (!browserToken) {
+      return { authorized: false as const };
+    }
+    const incomingBrowserHash = await sha256Hex(`browser:${browserToken}`);
+    if (incomingBrowserHash !== expectedBrowserHash) {
+      return { authorized: false as const };
+    }
+    if (
+      codeInfo.bound_browser_hash &&
+      codeInfo.bound_browser_hash !== incomingBrowserHash
+    ) {
+      return { authorized: false as const };
+    }
+  }
+
   return {
     authorized: true as const,
     role: 'visitor' as const,
     expiresAt: session.expires_at,
+    sessionId: session.id,
     supabase,
   };
 }

@@ -3,6 +3,7 @@ import { Loader2 } from 'lucide-react';
 import {
   fetchProtectedCatalog,
   clearStoredAccessSession,
+  signOutAccessSession,
 } from '../lib/api';
 import { supabase } from '../lib/supabase';
 import { type GuideCategory, type GuideItem } from '../guides/types';
@@ -37,8 +38,11 @@ export const GuidesPage: React.FC<GuidesPageProps> = ({
       setCategories(data.categories);
       setAuthorized(true);
       onAuthChange?.(true);
-    } catch {
-      clearStoredAccessSession();
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 401 || status === 403) {
+        clearStoredAccessSession();
+      }
       setGuides([]);
       setCategories([]);
       setAuthorized(false);
@@ -49,7 +53,7 @@ export const GuidesPage: React.FC<GuidesPageProps> = ({
   }, [onAuthChange]);
 
   const handleSignOut = useCallback(async () => {
-    clearStoredAccessSession();
+    await signOutAccessSession();
     if (supabase) {
       await supabase.auth.signOut().catch(() => undefined);
     }

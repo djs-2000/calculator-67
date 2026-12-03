@@ -1,5 +1,8 @@
 {
   "name": "Calculator 67",
   "description": "A fast, minimal web calculator with 60 structured high school math review pages across Algebra, Geometry, Precalculus, Calculus, and Statistics, plus a formula reference sheet.",
-  "requestFramePermissions": []
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

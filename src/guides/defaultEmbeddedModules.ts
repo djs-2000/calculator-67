@@ -33,6 +33,14 @@ const DEFAULT_EMBEDDED_BLUEPRINTS: EmbeddedModuleBlueprint[] = [
     categorySlug: 'physics-motion',
     embed_url: '/modules/drive-mad/index.html',
   },
+  {
+    slug: 'geometrydash-kinematics',
+    title: 'Geometry Dash — Periodic Kinematics & Harmonic Timing Lab',
+    description:
+      'Discrete-interval kinematics simulation examining periodic rhythmic synchronization, constant horizontal phase velocity, and ballistic vertical impulse trajectories.',
+    categorySlug: 'sequence-timing',
+    embed_url: '/modules/geometry-dash/index.html',
+  },
 ];
 
 const EXCLUDED_SLUGS = new Set([
@@ -98,6 +106,21 @@ export function mergeDefaultEmbeddedModules(
           ...g,
           mode: 'embed',
           embed_url: '/modules/drive-mad/index.html',
+          external_url: null,
+        };
+      }
+
+      if (
+        lowerSlug === 'geometrydash-kinematics' ||
+        lowerSlug === 'geometry-dash' ||
+        lowerSlug === 'geometrydash' ||
+        lowerSlug === 'geo-dash' ||
+        lowerTitle.includes('geometry dash')
+      ) {
+        return {
+          ...g,
+          mode: 'embed',
+          embed_url: '/modules/geometry-dash/index.html',
           external_url: null,
         };
       }

@@ -9,10 +9,13 @@ import { type AccessCodeRecord } from '../guides/types';
 
 export const AccessCodeManager: React.FC = () => {
   const [codes, setCodes] = useState<AccessCodeRecord[]>([]);
+  const [browserBindingSupported, setBrowserBindingSupported] = useState(true);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [label, setLabel] = useState('');
-  const [expiresHours, setExpiresHours] = useState<string>('24');
+  const [expiryUnit, setExpiryUnit] = useState<'minutes' | 'hours' | 'days' | 'datetime'>('hours');
+  const [expiryAmount, setExpiryAmount] = useState<string>('');
+  const [expiryDateTime, setExpiryDateTime] = useState<string>('');
   const [generatedCode, setGeneratedCode] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -23,6 +26,7 @@ export const AccessCodeManager: React.FC = () => {
     try {
       const data = await fetchAdminAccessCodes();
       setCodes(data.codes);
+      setBrowserBindingSupported(data.browserBindingSupported !== false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load access codes.');
     } finally {
@@ -39,11 +43,49 @@ export const AccessCodeManager: React.FC = () => {
     setError(null);
     setCopied(false);
     try {
-      const hoursNum = expiresHours === 'never' ? null : Number(expiresHours);
+      let expiresInHours: number | null = null;
+      let expiresInMinutes: number | null = null;
+      let expiresAt: string | null = null;
+
+      if (expiryUnit === 'datetime') {
+        const trimmedDt = expiryDateTime.trim();
+        if (trimmedDt) {
+          const parsed = new Date(trimmedDt);
+          const diffMs = parsed.getTime() - Date.now();
+          if (Number.isNaN(parsed.getTime()) || diffMs <= 0) {
+            setError('Expiration date and time must be in the future.');
+            setSubmitting(false);
+            return;
+          }
+          expiresAt = parsed.toISOString();
+          expiresInHours = Math.max(diffMs / (60 * 60 * 1000), 1 / 60);
+        }
+      } else {
+        const trimmedAmt = expiryAmount.trim();
+        if (trimmedAmt) {
+          const num = Number(trimmedAmt);
+          if (!Number.isFinite(num) || num <= 0) {
+            setError('Enter a valid positive expiration duration, or leave blank for none.');
+            setSubmitting(false);
+            return;
+          }
+          if (expiryUnit === 'minutes') {
+            expiresInMinutes = num;
+            expiresInHours = num / 60;
+          } else if (expiryUnit === 'days') {
+            expiresInHours = num * 24;
+          } else {
+            expiresInHours = num;
+          }
+        }
+      }
+
       const res = await createOrRotateAccessCode({
         action,
         label: label.trim() || undefined,
-        expiresInHours: hoursNum,
+        expiresInHours,
+        expiresInMinutes,
+        expiresAt,
       });
       setGeneratedCode(res.plaintextCode);
       setLabel('');
@@ -77,14 +119,20 @@ export const AccessCodeManager: React.FC = () => {
       <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
         <div>
           <h2 className="text-base font-semibold text-slate-900">
-            Generate or Rotate One-Time Access Code
+            Generate or Rotate 6-Digit Access Code
           </h2>
           <p className="mt-1 text-xs text-slate-600">
-            Every access code is single-use: once redeemed, it creates one visitor session
-            and cannot be entered again. Codes are generated cryptographically and stored
-            exclusively as SHA-256 hashes. Rotating revokes all previous codes and active
-            visitor sessions.
+            Codes are 6-digit numbers (and any older letter codes are case-insensitive). Each
+            code automatically locks to the first browser that uses it until it expires or is
+            revoked. Codes are stored exclusively as SHA-256 hashes.
           </p>
+          {!browserBindingSupported && (
+            <p className="mt-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+              Database migration 006_browser_bound_access_codes.sql has not been applied yet.
+              Run it in your Supabase SQL Editor and redeploy the access code functions to activate
+              browser-bound locking.
+            </p>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -111,21 +159,43 @@ export const AccessCodeManager: React.FC = () => {
               htmlFor="code-expiry"
               className="block text-xs font-medium text-slate-700 mb-1"
             >
-              Expiration
+              Expiration (optional)
             </label>
-            <select
-              id="code-expiry"
-              value={expiresHours}
-              onChange={(e) => setExpiresHours(e.target.value)}
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-slate-900"
-            >
-              <option value="1">1 hour</option>
-              <option value="8">8 hours</option>
-              <option value="24">24 hours</option>
-              <option value="168">7 days</option>
-              <option value="720">30 days</option>
-              <option value="never">No expiration</option>
-            </select>
+            <div className="flex gap-2">
+              {expiryUnit === 'datetime' ? (
+                <input
+                  id="code-expiry"
+                  type="datetime-local"
+                  value={expiryDateTime}
+                  onChange={(e) => setExpiryDateTime(e.target.value)}
+                  className="flex-1 min-w-0 px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+              ) : (
+                <input
+                  id="code-expiry"
+                  type="number"
+                  min="1"
+                  step="any"
+                  value={expiryAmount}
+                  onChange={(e) => setExpiryAmount(e.target.value)}
+                  placeholder="No expiration (leave blank)"
+                  className="flex-1 min-w-0 px-3 py-2 text-sm bg-white border border-slate-300 rounded-md placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+              )}
+              <select
+                aria-label="Expiration unit"
+                value={expiryUnit}
+                onChange={(e) =>
+                  setExpiryUnit(e.target.value as 'minutes' | 'hours' | 'days' | 'datetime')
+                }
+                className="px-2.5 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-slate-900 shrink-0"
+              >
+                <option value="minutes">Minutes</option>
+                <option value="hours">Hours</option>
+                <option value="days">Days</option>
+                <option value="datetime">Exact date &amp; time</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -151,7 +221,7 @@ export const AccessCodeManager: React.FC = () => {
             className="px-4 py-2 rounded-md bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 border border-slate-300 text-xs font-medium inline-flex items-center gap-1.5"
           >
             <Plus className="w-3.5 h-3.5" />
-            Generate One-Time Code
+            Generate Access Code
           </button>
         </div>
 
@@ -159,7 +229,7 @@ export const AccessCodeManager: React.FC = () => {
           <div className="p-4 rounded-md bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="text-xs font-medium text-emerald-900">
-                New single-use access code (copy now — plaintext is not stored):
+                New browser-bound access code (copy now — plaintext is not stored):
               </p>
               <p className="mt-1 text-lg font-mono-num font-bold text-emerald-950 tracking-wider">
                 {generatedCode}
@@ -222,14 +292,21 @@ export const AccessCodeManager: React.FC = () => {
                     ? 'Revoked'
                     : expired
                       ? 'Expired'
-                      : c.used_at
-                        ? 'Used'
-                        : 'Active';
-                  const canRevoke = statusLabel === 'Active' || statusLabel === 'Used';
+                      : c.is_browser_bound
+                        ? 'Bound to Browser'
+                        : c.used_at
+                          ? 'Used'
+                          : 'Active';
+                  const canRevoke =
+                    statusLabel === 'Active' ||
+                    statusLabel === 'Bound to Browser' ||
+                    statusLabel === 'Used';
+                  const boundTimestamp = c.bound_at ?? c.used_at;
                   return (
                     <tr key={c.id} className="hover:bg-slate-50/70">
                       <td className="py-2.5 px-4 font-mono-num font-medium text-slate-900">
-                        {c.code_prefix}••••
+                        {c.code_prefix}
+                        {'•'.repeat(Math.max(4, 6 - c.code_prefix.length))}
                       </td>
                       <td className="py-2.5 px-4 text-slate-700">
                         {c.label || '—'}
@@ -239,16 +316,18 @@ export const AccessCodeManager: React.FC = () => {
                           className={`font-medium ${
                             statusLabel === 'Active'
                               ? 'text-emerald-700'
-                              : statusLabel === 'Used'
-                                ? 'text-amber-700'
-                                : 'text-slate-500'
+                              : statusLabel === 'Bound to Browser'
+                                ? 'text-indigo-700'
+                                : statusLabel === 'Used'
+                                  ? 'text-amber-700'
+                                  : 'text-slate-500'
                           }`}
                         >
                           {statusLabel}
                         </span>
-                        {c.used_at && statusLabel !== 'Revoked' && (
+                        {boundTimestamp && statusLabel !== 'Revoked' && (
                           <div className="text-[11px] font-mono-num text-slate-400">
-                            {new Date(c.used_at).toLocaleString()}
+                            {new Date(boundTimestamp).toLocaleString()}
                           </div>
                         )}
                       </td>
@@ -268,7 +347,9 @@ export const AccessCodeManager: React.FC = () => {
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-red-700 hover:bg-red-50 border border-red-200 font-medium"
                           >
                             <Ban className="w-3 h-3" />{' '}
-                            {statusLabel === 'Used' ? 'Revoke Session' : 'Revoke'}
+                            {statusLabel === 'Bound to Browser' || statusLabel === 'Used'
+                              ? 'Revoke Code'
+                              : 'Revoke'}
                           </button>
                         ) : (
                           <span className="text-slate-400">—</span>

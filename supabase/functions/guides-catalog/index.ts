@@ -120,6 +120,14 @@ Deno.serve(async (req) => {
           selfHostedEmbed = '/modules/polytrack/index.html';
         } else if (lowerSlug === 'drivemad-kinematics' || lowerSlug === 'drive-mad' || lowerTitle.includes('drive mad')) {
           selfHostedEmbed = '/modules/drive-mad/index.html';
+        } else if (
+          lowerSlug === 'geometrydash-kinematics' ||
+          lowerSlug === 'geometry-dash' ||
+          lowerSlug === 'geometrydash' ||
+          lowerSlug === 'geo-dash' ||
+          lowerTitle.includes('geometry dash')
+        ) {
+          selfHostedEmbed = '/modules/geometry-dash/index.html';
         }
 
         return {
@@ -165,6 +173,14 @@ Deno.serve(async (req) => {
           'Rigid-body mechanics simulation investigating rotational torque, center-of-mass balance, suspension impulse damping, and wheel-surface static friction across irregular terrain.',
         category_id: catBySlug.get('physics-motion') ?? fallbackCatId,
         embed_url: '/modules/drive-mad/index.html',
+      },
+      {
+        slug: 'geometrydash-kinematics',
+        title: 'Geometry Dash — Periodic Kinematics & Harmonic Timing Lab',
+        description:
+          'Discrete-interval kinematics simulation examining periodic rhythmic synchronization, constant horizontal phase velocity, and ballistic vertical impulse trajectories.',
+        category_id: catBySlug.get('sequence-timing') ?? fallbackCatId,
+        embed_url: '/modules/geometry-dash/index.html',
       },
     ];
 

@@ -1,6 +1,10 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Loader2, Maximize2, Minimize2 } from 'lucide-react';
-import { fetchProtectedCatalog, clearStoredAccessSession } from '../lib/api';
+import {
+  fetchProtectedCatalog,
+  clearStoredAccessSession,
+  signOutAccessSession,
+} from '../lib/api';
 import { supabase } from '../lib/supabase';
 import { type GuideCategory, type GuideItem } from '../guides/types';
 import { mergeDefaultEmbeddedModules } from '../guides/defaultEmbeddedModules';
@@ -139,6 +143,42 @@ function getAcademicSupplement(slug: string): AcademicSupplement {
     };
   }
 
+  if (slug === 'geometrydash-kinematics') {
+    return {
+      courseAlignment:
+        'AP Physics 1 (Projectile Kinematics & Periodic Motion) · Precalculus (Harmonic Sequences & Phase Timing)',
+      objectives: [
+        'Analyze parabolic jump arcs y(t) = v₀t − ½gt² under constant horizontal translation speed v_x.',
+        'Map discrete obstacle spacing Δx onto periodic temporal intervals Δt = Δx / v_x synchronized to rhythmic beats.',
+        'Compare instantaneous reaction latency bounds and safe initiation windows across varying obstacle geometries.',
+      ],
+      formulas: [
+        {
+          label: 'Ballistic Vertical Trajectory',
+          expression: 'y(t) = v_{y,0} · t − ½ · g · t²',
+          note: 'Fixed vertical impulse v_{y,0} produces deterministic apex height h_max = v_{y,0}² / (2g) and hang time 2v_{y,0} / g.',
+        },
+        {
+          label: 'Horizontal Phase Relation',
+          expression: 'Δx = v_x · Δt',
+          note: 'Constant forward speed converts spatial obstacle gaps directly into fixed reaction intervals.',
+        },
+        {
+          label: 'Harmonic Tempo Period',
+          expression: 'T = 60 / BPM',
+          note: 'Obstacle cadences align with integer fractions or multiples of the underlying rhythmic period T.',
+        },
+      ],
+      methodology:
+        'Observe each sequence as a deterministic coordinate transformation moving along x(t) = v_x·t. Because horizontal velocity remains piecewise constant within each phase, every vertical impulse traces an identical parabola—allowing initiation thresholds to be calculated from rhythmic beat intervals and leading-edge clearance margins.',
+      questions: [
+        'Calculate how doubling horizontal phase speed v_x alters the required initiation distance before a fixed-height vertical barrier.',
+        'Explain why landing slightly short of a periodic beat shifts subsequent jump phases even though individual parabola durations remain constant.',
+        'Contrast continuous acceleration transitions against discrete impulse inputs when navigating elevated step sequences.',
+      ],
+    };
+  }
+
   return {
     courseAlignment:
       'Algebra I–II · Discrete Mathematics · Computational Logic & Reasoning',
@@ -257,8 +297,11 @@ export const GuideDetailPage: React.FC<GuideDetailPageProps> = ({
       setAuthorized(true);
       setDiagramRevealed(false);
       onAuthChange?.(true);
-    } catch {
-      clearStoredAccessSession();
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 401 || status === 403) {
+        clearStoredAccessSession();
+      }
       setModuleItem(null);
       setAuthorized(false);
       onAuthChange?.(false);
@@ -268,7 +311,7 @@ export const GuideDetailPage: React.FC<GuideDetailPageProps> = ({
   }, [slug, onAuthChange]);
 
   const handleSignOut = useCallback(async () => {
-    clearStoredAccessSession();
+    await signOutAccessSession();
     if (supabase) {
       await supabase.auth.signOut().catch(() => undefined);
     }
