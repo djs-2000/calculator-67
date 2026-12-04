@@ -10,7 +10,7 @@ import { type GuideMode } from '../guides/types';
 const SESSION_STORAGE_KEY = 'calculator_access_session';
 const PORTAL_UNLOCK_KEY = 'calculator_portal_unlocked';
 const BROWSER_TOKEN_KEY = 'calculator_browser_id';
-const ACCESS_COOLDOWN_KEY = 'calculator_access_cooldown_v2';
+const ACCESS_COOLDOWN_KEY = 'calculator_access_cooldown_v3';
 const WINDOW_STATE_PREFIX = '__CALC_STATE__:';
 const BACKEND_MODE = resolveBackendMode();
 const SUPABASE_URL = normalizedSupabaseUrl;

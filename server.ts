@@ -221,27 +221,14 @@ function sendUnconfigured(res: Response) {
   });
 }
 
-const MAX_BROWSER_ATTEMPTS = 25;
-const MAX_IP_ATTEMPTS = 25;
-const DECAY_WINDOW_MS = 2 * 60 * 60 * 1000;
+const MAX_ATTEMPTS = 25;
+const LOCKOUT_MS = 60 * 60 * 1000;
 
 interface RateLimitRow {
   ip_hash: string;
   attempts: number;
   window_started_at: string;
   blocked_until: string | null;
-}
-
-function getBrowserBlockDurationMs(attempts: number): number {
-  if (attempts >= 35) return 60 * 60 * 1000;
-  if (attempts >= 30) return 30 * 60 * 1000;
-  return 15 * 60 * 1000;
-}
-
-function getIpBlockDurationMs(attempts: number): number {
-  if (attempts >= 35) return 60 * 60 * 1000;
-  if (attempts >= 30) return 30 * 60 * 1000;
-  return 15 * 60 * 1000;
 }
 
 async function startServer() {
@@ -263,11 +250,6 @@ async function startServer() {
       return;
     }
 
-    const clientIp =
-      (typeof req.headers['cf-connecting-ip'] === 'string'
-        ? req.headers['cf-connecting-ip']
-        : req.ip) || 'unknown';
-    const ipRateKey = sha256Hex(`rl:ip:${clientIp}`);
     const now = new Date();
     const nowMs = now.getTime();
 
@@ -279,120 +261,69 @@ async function startServer() {
       normalizeBrowserToken(
         Array.isArray(rawBrowserHeader) ? rawBrowserHeader[0] : rawBrowserHeader
       );
-    const browserRateKey = browserToken
-      ? sha256Hex(`rl:browser:${browserToken}`)
-      : null;
 
-    const rateKeys = browserRateKey ? [ipRateKey, browserRateKey] : [ipRateKey];
-    const { data: limitRows } = await supabase
-      .from('access_rate_limits')
-      .select('ip_hash, attempts, window_started_at, blocked_until')
-      .in('ip_hash', rateKeys);
-
-    const typedRows = (limitRows ?? []) as RateLimitRow[];
-    const ipLimitRow = typedRows.find((r) => r.ip_hash === ipRateKey) ?? null;
-    const browserLimitRow = browserRateKey
-      ? typedRows.find((r) => r.ip_hash === browserRateKey) ?? null
-      : null;
-
-    let maxBlockedUntilMs = 0;
-    for (const row of typedRows) {
-      if (row.blocked_until) {
-        const ts = new Date(row.blocked_until).getTime();
-        if (ts > maxBlockedUntilMs) maxBlockedUntilMs = ts;
-      }
+    if (!browserToken) {
+      res.status(400).json({ error: 'Browser verification token is required.' });
+      return;
     }
 
-    if (maxBlockedUntilMs > nowMs) {
-      const retryAfterSeconds = Math.max(1, Math.ceil((maxBlockedUntilMs - nowMs) / 1000));
-      res.status(429).json({
-        error: 'Too many invalid attempts. Please try again later.',
-        retryAfterSeconds,
-        attemptsRemaining: 0,
-      });
-      return;
+    const browserRateKey = sha256Hex(`rl:v2:browser:${browserToken}`);
+    const { data: limitRow } = await supabase
+      .from('access_rate_limits')
+      .select('ip_hash, attempts, window_started_at, blocked_until')
+      .eq('ip_hash', browserRateKey)
+      .maybeSingle<RateLimitRow>();
+
+    if (limitRow?.blocked_until) {
+      const blockedUntilMs = new Date(limitRow.blocked_until).getTime();
+      if (blockedUntilMs > nowMs) {
+        const retryAfterSeconds = Math.max(1, Math.ceil((blockedUntilMs - nowMs) / 1000));
+        res.status(429).json({
+          error: 'Too many invalid attempts. Please try again in an hour.',
+          retryAfterSeconds,
+          attemptsRemaining: 0,
+        });
+        return;
+      }
     }
 
     const sendInvalidAttempt = async (
       customMessage?: string,
       statusOverride?: number
     ) => {
-      const ipWindowExpired =
-        !ipLimitRow ||
-        nowMs - new Date(ipLimitRow.window_started_at).getTime() > DECAY_WINDOW_MS;
-      const nextIpAttempts = ipWindowExpired ? 1 : ipLimitRow.attempts + 1;
-      const ipBlockedMs =
-        nextIpAttempts >= MAX_IP_ATTEMPTS
-          ? getIpBlockDurationMs(nextIpAttempts)
-          : 0;
+      const priorLockExpired =
+        Boolean(limitRow?.blocked_until) &&
+        new Date(limitRow!.blocked_until!).getTime() <= nowMs;
+      const previousAttempts =
+        !limitRow || priorLockExpired || limitRow.attempts >= MAX_ATTEMPTS
+          ? 0
+          : limitRow.attempts;
+      const nextAttempts = previousAttempts + 1;
+      const shouldLock = nextAttempts >= MAX_ATTEMPTS;
 
-      const upserts: RateLimitRow[] = [
-        {
-          ip_hash: ipRateKey,
-          attempts: nextIpAttempts,
-          window_started_at: ipWindowExpired
-            ? now.toISOString()
-            : ipLimitRow!.window_started_at,
-          blocked_until:
-            ipBlockedMs > 0 ? new Date(nowMs + ipBlockedMs).toISOString() : null,
-        },
-      ];
+      await supabase.from('access_rate_limits').upsert({
+        ip_hash: browserRateKey,
+        attempts: nextAttempts,
+        window_started_at:
+          previousAttempts === 0 ? now.toISOString() : limitRow!.window_started_at,
+        blocked_until: shouldLock ? new Date(nowMs + LOCKOUT_MS).toISOString() : null,
+      });
 
-      let nextBrowserAttempts = 0;
-      let browserBlockedMs = 0;
-      if (browserRateKey) {
-        const browserWindowExpired =
-          !browserLimitRow ||
-          nowMs - new Date(browserLimitRow.window_started_at).getTime() > DECAY_WINDOW_MS;
-        nextBrowserAttempts = browserWindowExpired
-          ? 1
-          : browserLimitRow.attempts + 1;
-        browserBlockedMs =
-          nextBrowserAttempts >= MAX_BROWSER_ATTEMPTS
-            ? getBrowserBlockDurationMs(nextBrowserAttempts)
-            : 0;
-
-        upserts.push({
-          ip_hash: browserRateKey,
-          attempts: nextBrowserAttempts,
-          window_started_at: browserWindowExpired
-            ? now.toISOString()
-            : browserLimitRow!.window_started_at,
-          blocked_until:
-            browserBlockedMs > 0
-              ? new Date(nowMs + browserBlockedMs).toISOString()
-              : null,
-        });
-      }
-
-      await supabase.from('access_rate_limits').upsert(upserts);
-
-      const maxBlockMs = Math.max(ipBlockedMs, browserBlockedMs);
-      if (maxBlockMs > 0) {
+      if (shouldLock) {
         res.status(429).json({
-          error: 'Too many invalid attempts. Please try again later.',
-          retryAfterSeconds: Math.ceil(maxBlockMs / 1000),
+          error: 'Too many invalid attempts. Please try again in an hour.',
+          retryAfterSeconds: Math.ceil(LOCKOUT_MS / 1000),
           attemptsRemaining: 0,
         });
         return;
       }
 
-      const ipRemaining = Math.max(0, MAX_IP_ATTEMPTS - nextIpAttempts);
-      const browserRemaining = browserRateKey
-        ? Math.max(0, MAX_BROWSER_ATTEMPTS - nextBrowserAttempts)
-        : ipRemaining;
-      const attemptsRemaining = Math.min(ipRemaining, browserRemaining);
-
       res.status(statusOverride ?? 401).json({
         error: customMessage ?? 'Invalid, already used, or expired access code.',
-        attemptsRemaining,
+        attemptsRemaining: Math.max(0, MAX_ATTEMPTS - nextAttempts),
       });
     };
 
-    if (!browserToken) {
-      await sendInvalidAttempt('Browser verification token is required.', 400);
-      return;
-    }
     if (!/^\d{6}$/.test(rawCode)) {
       await sendInvalidAttempt('Access code must be 6 digits.', 400);
       return;
@@ -776,45 +707,308 @@ async function startServer() {
       return mapped ? { ...cat, name: mapped.name, slug: mapped.slug } : cat;
     });
 
+    const SERVER_EMBED_BLUEPRINTS: Array<{
+      slug: string;
+      aliases?: string[];
+      title: string;
+      description: string;
+      categorySlug: string;
+      embed_url: string;
+    }> = [
+      {
+        slug: 'polytrack-kinematics',
+        aliases: ['polytrack'],
+        title: 'PolyTrack — Spline Kinematics & Friction Lab',
+        description:
+          'Interactive low-poly kinematic simulation analyzing centripetal acceleration, banked-curve friction limits, spline curvature optimization, and angular momentum across bounded tracks.',
+        categorySlug: 'physics-motion',
+        embed_url: '/modules/polytrack/index.html',
+      },
+      {
+        slug: 'retrobowl-kinematics',
+        aliases: ['retro-bowl', 'retrobowl'],
+        title: 'Retro Bowl — Parabolic Trajectory & Expected Value Lab',
+        description:
+          'Applied probability and projectile mechanics simulation modeling parabolic release angles, lateral intercept vectors, expected-value decision trees, and discrete interval budgeting.',
+        categorySlug: 'tactics-logic',
+        embed_url: '/modules/retro-bowl/index.html',
+      },
+      {
+        slug: 'drivemad-kinematics',
+        aliases: ['drive-mad'],
+        title: 'Drive Mad — Torque Equilibrium & Suspension Lab',
+        description:
+          'Rigid-body mechanics simulation investigating rotational torque, center-of-mass balance, suspension impulse damping, and wheel-surface static friction across irregular terrain.',
+        categorySlug: 'physics-motion',
+        embed_url: '/modules/drive-mad/index.html',
+      },
+      {
+        slug: 'geometrydash-kinematics',
+        aliases: ['geometry-dash', 'geometrydash', 'geo-dash'],
+        title: 'Geometry Dash — Periodic Kinematics & Harmonic Timing Lab',
+        description:
+          'Discrete-interval kinematics simulation examining periodic rhythmic synchronization, constant horizontal phase velocity, and ballistic vertical impulse trajectories.',
+        categorySlug: 'sequence-timing',
+        embed_url: '/modules/geometry-dash/index.html',
+      },
+      {
+        slug: '8ball-billiards-physics',
+        aliases: ['8ball-billiards', '8ball-billards-classic'],
+        title: '8-Ball Billiards — Elastic Collision & Vector Reflection Lab',
+        description:
+          'Rigid-sphere 2D mechanics simulation investigating elastic momentum transfer, oblique cue-impact angles, and boundary reflection vectors.',
+        categorySlug: 'physics-motion',
+        embed_url: '/modules/8ball-billiards/index.html',
+      },
+      {
+        slug: 'baldis-basics-pathfinding',
+        aliases: ['baldis-basics'],
+        title: 'Field Camp Navigation — Heuristic Pathfinding & Resource Lab',
+        description:
+          'First-person spatial navigation simulation modeling resource conservation, dynamic pursuit-avoidance vectors, and bounded stamina allocation.',
+        categorySlug: 'spatial-mechanics',
+        embed_url: '/modules/baldis-basics/index.html',
+      },
+      {
+        slug: 'cluster-rush-kinematics',
+        aliases: ['cluster-rush'],
+        title: 'Cluster Rush — Moving-Frame Projectile Kinematics Lab',
+        description:
+          'Galilean reference-frame simulation analyzing relative horizontal momentum, parabolic leap intervals, and stacked rigid-body collision shifts.',
+        categorySlug: 'physics-motion',
+        embed_url: '/modules/cluster-rush/index.html',
+      },
+      {
+        slug: 'cookie-clicker-exponential',
+        aliases: ['cookie-clicker'],
+        title: 'Cookie Clicker — Compound Growth & Marginal Yield Lab',
+        description:
+          'Exponential production modeling simulation comparing discrete unit output, geometric cost scaling, and optimal marginal-yield investment curves.',
+        categorySlug: 'number-grid',
+        embed_url: '/modules/cookie-clicker/index.html',
+      },
+      {
+        slug: 'doodle-jump-parabola',
+        aliases: ['doodle-jump'],
+        title: 'Doodle Jump — Vertical Impulse & Parabolic Apex Lab',
+        description:
+          'Vertical kinematics simulation examining uniform gravitational deceleration, periodic upward impulse resets, and horizontal torus wraparound bounds.',
+        categorySlug: 'sequence-timing',
+        embed_url: '/modules/doodle-jump/index.html',
+      },
+      {
+        slug: 'flappy-bird-gravity',
+        aliases: ['flappy-bird', 'flappybird'],
+        title: 'Flappy Bird — Constant-g Impulse & Aperture Timing Lab',
+        description:
+          'Constant-acceleration projectile simulation evaluating discrete vertical velocity impulses against fixed-aperture periodic barriers.',
+        categorySlug: 'sequence-timing',
+        embed_url: '/modules/flappy-bird/index.html',
+      },
+      {
+        slug: 'google-snake-grid',
+        aliases: ['google-snake'],
+        title: 'Hamiltonian Grid Pathing — Bounded Matrix Traversal Lab',
+        description:
+          'Combinatorial grid simulation exploring self-avoiding spatial paths, monotonic tail expansion, and modular space-filling heuristics.',
+        categorySlug: 'spatial-mechanics',
+        embed_url: '/modules/google-snake/index.html',
+      },
+      {
+        slug: 'google-solitaire-combinatorics',
+        aliases: ['google-solitaire'],
+        title: 'Klondike Solitaire — Combinatorial Sorting & State Trees Lab',
+        description:
+          'Discrete state-space deduction lab analyzing partial-information sorting permutations, alternating-parity cascades, and reveal probabilities.',
+        categorySlug: 'tactics-logic',
+        embed_url: '/modules/google-solitaire/index.html',
+      },
+      {
+        slug: 'minecraft-voxel-space',
+        aliases: ['minecraft', 'eaglercraft'],
+        title: 'Eaglercraft Voxel Lab — Discrete 3D Coordinate Geometry',
+        description:
+          'Three-dimensional integer lattice simulation exploring Cartesian voxel indexing, surface-normal raycasting, and structural block constraints.',
+        categorySlug: 'spatial-mechanics',
+        embed_url: '/modules/minecraft/index.html',
+      },
+      {
+        slug: 'motox3m-kinematics',
+        aliases: ['moto-x3m', 'motox3m'],
+        title: 'Moto X3M — Rotational Mechanics & Ramp Kinematics Lab',
+        description:
+          '2D rotational dynamics simulation modeling inclined-plane acceleration, mid-air angular velocity control, and radial centripetal loops.',
+        categorySlug: 'physics-motion',
+        embed_url: '/modules/motox3m/index.html',
+      },
+      {
+        slug: 'motox3m-pool-fluid',
+        aliases: ['motox3m-pool'],
+        title: 'Moto X3M Pool — Buoyancy Damping & Fluid Drag Mechanics Lab',
+        description:
+          'Hydrodynamic resistance and rotational kinematics simulation analyzing fluid drag transitions, buoyant impulse recovery, and ramp exit speeds.',
+        categorySlug: 'physics-motion',
+        embed_url: '/modules/motox3m-pool/index.html',
+      },
+      {
+        slug: 'motox3m-spooky-torque',
+        aliases: ['motox3m-spooky'],
+        title: 'Moto X3M Spooky — Variable Friction & Impulse Timing Lab',
+        description:
+          'Non-uniform surface mechanics simulation testing oscillatory obstacles, dynamic pitch corrections, and high-angle rotational landings.',
+        categorySlug: 'physics-motion',
+        embed_url: '/modules/motox3m-spooky/index.html',
+      },
+      {
+        slug: 'motox3m-winter-friction',
+        aliases: ['motox3m-winter'],
+        title: 'Moto X3M Winter — Low-Friction Coefficient & Glide Lab',
+        description:
+          'Low-friction planar kinematics lab studying reduced kinetic drag, extended stopping distances, and steep icy incline braking control.',
+        categorySlug: 'physics-motion',
+        embed_url: '/modules/motox3m-winter/index.html',
+      },
+      {
+        slug: 'papas-burgeria-queueing',
+        aliases: ['papas-burgeria'],
+        title: 'Burgeria Operations — Multi-Stage Queueing & Thermal Timing Lab',
+        description:
+          'Operations-research simulation modeling M/M/k service queues, parallel thermal cooking intervals, and sequential stack assembly accuracy.',
+        categorySlug: 'tactics-logic',
+        embed_url: '/modules/papas-burgeria/index.html',
+      },
+      {
+        slug: 'papas-freezeria-scheduling',
+        aliases: ['papas-freezeria'],
+        title: 'Freezeria Operations — Parallel Scheduling & Blend Ratio Lab',
+        description:
+          'Pipeline scheduling simulation balancing concurrent mixing durations, arrival-rate variance, and proportional ingredient layering.',
+        categorySlug: 'tactics-logic',
+        embed_url: '/modules/papas-freezeria/index.html',
+      },
+      {
+        slug: 'papas-pizzeria-partition',
+        aliases: ['papas-pizzeria'],
+        title: 'Pizzeria Operations — Radial Partitioning & Oven Scheduling Lab',
+        description:
+          'Geometric quadrant distribution and batch-scheduling simulation analyzing angular slice symmetry and multi-slot thermal bake cycles.',
+        categorySlug: 'tactics-logic',
+        embed_url: '/modules/papas-pizzeria/index.html',
+      },
+      {
+        slug: 'paperio2-polygon-area',
+        aliases: ['paperio2'],
+        title: 'Paper.io 2 — Enclosed Polygon Area & Boundary Risk Lab',
+        description:
+          'Planar computational geometry simulation quantifying closed-loop region capture against open-perimeter interception risk.',
+        categorySlug: 'spatial-mechanics',
+        embed_url: '/modules/paperio2/index.html',
+      },
+      {
+        slug: 'push-your-luck-probability',
+        aliases: ['push-your-luck'],
+        title: 'Push Your Luck — Cumulative Probability & Stopping-Time Lab',
+        description:
+          'Stochastic decision simulation evaluating geometric hazard escalation, marginal expected-value thresholds, and optimal stopping rules.',
+        categorySlug: 'number-grid',
+        embed_url: '/modules/push-your-luck/index.html',
+      },
+      {
+        slug: 'slope-ball-incline',
+        aliases: ['slope-ball'],
+        title: 'Slope Ball — Inclined Plane Acceleration & Reflex Lab',
+        description:
+          'Continuous gravitational incline simulation studying exponentially rising tangential speed, lateral corridor steering, and boundary drops.',
+        categorySlug: 'physics-motion',
+        embed_url: '/modules/slope-ball/index.html',
+      },
+      {
+        slug: 'stick-archers-ballistics',
+        aliases: ['stick-archers-battle', 'stick-archers'],
+        title: 'Stick Archers — Ballistic Trajectory & Windage Vectors Lab',
+        description:
+          '2D projectile physics simulation solving elevation angles, initial tension velocities, and gravitational drop compensation across terrain.',
+        categorySlug: 'physics-motion',
+        embed_url: '/modules/stick-archers-battle/index.html',
+      },
+      {
+        slug: 'superhot-time-dilation',
+        aliases: ['superhot'],
+        title: 'SUPERHOT — Velocity-Coupled Time Step & Vector Avoidance Lab',
+        description:
+          'Discrete temporal-scaling simulation demonstrating linear time-step coupling where environmental projectile advancement scales with agent velocity.',
+        categorySlug: 'tactics-logic',
+        embed_url: '/modules/superhot/index.html',
+      },
+      {
+        slug: 'tiny-fishing-depth',
+        aliases: ['tiny-fishing'],
+        title: 'Tiny Fishing — Depth Distribution & Expected-Value Yield Lab',
+        description:
+          'Stratified probability simulation examining depth-dependent value distributions, capacity constraints, and incremental gear reinvestment.',
+        categorySlug: 'number-grid',
+        embed_url: '/modules/tiny-fishing/index.html',
+      },
+      {
+        slug: 'whg-periodic-motion',
+        aliases: ['worlds-hardest-game', 'whg'],
+        title: 'Boundary Precision — Periodic Phase & Path Optimization Lab',
+        description:
+          'Deterministic phase-synchronization lab computing safe traversal windows across periodic harmonic oscillators and narrow orthogonal corridors.',
+        categorySlug: 'sequence-timing',
+        embed_url: '/modules/worlds-hardest-game/index.html',
+      },
+    ];
+
+    const EXCLUDED_SLUGS = new Set([
+      'slow-roads',
+      'procedural-terrain',
+      'bitlife-probability',
+      'bitlife',
+      'dadish',
+      'dadish-2',
+      'dadish2',
+      'dadish-3',
+      'dadish3',
+      'papas-hotdoggeria-throughput',
+      'papas-hot-doggeria',
+      'papas-hotdoggeria',
+      'gun-mayhem-momentum',
+      'gun-mayhem',
+      'impossible-quiz-logic',
+      'the-impossible-quiz',
+      'impossible-quiz',
+      'motox3m2-kinematics',
+      'motox3m-2',
+      'motox3m2',
+    ]);
+
+    const resolveServerSelfHostedEmbed = (slug: string, title: string): string | null => {
+      const lowerSlug = slug.toLowerCase();
+      const lowerTitle = title.toLowerCase();
+      for (const bp of SERVER_EMBED_BLUEPRINTS) {
+        if (bp.slug === lowerSlug || bp.aliases?.includes(lowerSlug)) {
+          return bp.embed_url;
+        }
+      }
+      if (lowerTitle.includes('polytrack')) return '/modules/polytrack/index.html';
+      if (lowerTitle.includes('retro bowl')) return '/modules/retro-bowl/index.html';
+      if (lowerTitle.includes('drive mad')) return '/modules/drive-mad/index.html';
+      if (lowerTitle.includes('geometry dash')) return '/modules/geometry-dash/index.html';
+      return null;
+    };
+
     const guides = (rawItems ?? [])
       .filter(
         (item) =>
-          item.slug !== 'slow-roads' &&
-          item.slug !== 'procedural-terrain' &&
-          item.slug !== 'motox3m-kinematics' &&
-          item.slug !== 'moto-x3m' &&
-          item.slug !== 'bitlife-probability' &&
-          item.slug !== 'bitlife' &&
+          !EXCLUDED_SLUGS.has(item.slug.toLowerCase()) &&
           !(item.external_url ?? '').toLowerCase().includes('slowroads.io')
       )
       .map((item) => {
         const mapped = LEGACY_GUIDE_MAP[item.slug];
         const resolvedSlug = mapped ? mapped.slug : item.slug;
         const resolvedTitle = mapped ? mapped.title : item.title;
-        const lowerSlug = resolvedSlug.toLowerCase();
-        const lowerTitle = resolvedTitle.toLowerCase();
-
-        let selfHostedEmbed: string | null = null;
-        if (lowerSlug === 'polytrack-kinematics' || lowerSlug === 'polytrack' || lowerTitle.includes('polytrack')) {
-          selfHostedEmbed = '/modules/polytrack/index.html';
-        } else if (lowerSlug === 'drivemad-kinematics' || lowerSlug === 'drive-mad' || lowerTitle.includes('drive mad')) {
-          selfHostedEmbed = '/modules/drive-mad/index.html';
-        } else if (
-          lowerSlug === 'geometrydash-kinematics' ||
-          lowerSlug === 'geometry-dash' ||
-          lowerSlug === 'geometrydash' ||
-          lowerSlug === 'geo-dash' ||
-          lowerTitle.includes('geometry dash')
-        ) {
-          selfHostedEmbed = '/modules/geometry-dash/index.html';
-        } else if (
-          lowerSlug === 'retrobowl-kinematics' ||
-          lowerSlug === 'retro-bowl' ||
-          lowerSlug === 'retrobowl' ||
-          lowerTitle.includes('retro bowl')
-        ) {
-          selfHostedEmbed = '/modules/retro-bowl/index.html';
-        }
+        const selfHostedEmbed = resolveServerSelfHostedEmbed(resolvedSlug, resolvedTitle);
 
         return {
           id: item.id,
@@ -835,52 +1029,17 @@ async function startServer() {
     const fallbackCatId = categories[0]?.id ?? 'general';
     const existingSlugs = new Set(guides.map((g) => g.slug));
 
-    const defaultEmbeds = [
-      {
-        slug: 'polytrack-kinematics',
-        title: 'PolyTrack — Spline Kinematics & Friction Lab',
-        description:
-          'Interactive low-poly kinematic simulation analyzing centripetal acceleration, banked-curve friction limits, spline curvature optimization, and angular momentum across bounded tracks.',
-        category_id: catBySlug.get('physics-motion') ?? fallbackCatId,
-        embed_url: '/modules/polytrack/index.html',
-      },
-      {
-        slug: 'retrobowl-kinematics',
-        title: 'Retro Bowl — Parabolic Trajectory & Expected Value Lab',
-        description:
-          'Applied probability and projectile mechanics simulation modeling parabolic release angles, lateral intercept vectors, expected-value decision trees, and discrete interval budgeting.',
-        category_id: catBySlug.get('tactics-logic') ?? fallbackCatId,
-        embed_url: '/modules/retro-bowl/index.html',
-      },
-      {
-        slug: 'drivemad-kinematics',
-        title: 'Drive Mad — Torque Equilibrium & Suspension Lab',
-        description:
-          'Rigid-body mechanics simulation investigating rotational torque, center-of-mass balance, suspension impulse damping, and wheel-surface static friction across irregular terrain.',
-        category_id: catBySlug.get('physics-motion') ?? fallbackCatId,
-        embed_url: '/modules/drive-mad/index.html',
-      },
-      {
-        slug: 'geometrydash-kinematics',
-        title: 'Geometry Dash — Periodic Kinematics & Harmonic Timing Lab',
-        description:
-          'Discrete-interval kinematics simulation examining periodic rhythmic synchronization, constant horizontal phase velocity, and ballistic vertical impulse trajectories.',
-        category_id: catBySlug.get('sequence-timing') ?? fallbackCatId,
-        embed_url: '/modules/geometry-dash/index.html',
-      },
-    ];
-
-    for (const emb of defaultEmbeds) {
-      if (existingSlugs.has(emb.slug)) continue;
+    for (const bp of SERVER_EMBED_BLUEPRINTS) {
+      if (existingSlugs.has(bp.slug)) continue;
       guides.push({
-        id: `default-${emb.slug}`,
-        slug: emb.slug,
-        title: emb.title,
-        description: emb.description,
-        category_id: emb.category_id,
+        id: `default-${bp.slug}`,
+        slug: bp.slug,
+        title: bp.title,
+        description: bp.description,
+        category_id: catBySlug.get(bp.categorySlug) ?? fallbackCatId,
         thumbnail_url: '',
         mode: 'embed',
-        embed_url: emb.embed_url,
+        embed_url: bp.embed_url,
         external_url: null,
         is_active: true,
         created_at: new Date(0).toISOString(),

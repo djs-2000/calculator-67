@@ -28,7 +28,6 @@ export const GuidesAccessGate: React.FC<GuidesAccessGateProps> = ({
   const [code, setCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [attemptsRemaining, setAttemptsRemaining] = useState<number | null>(null);
   const [cooldownUntil, setCooldownUntil] = useState<number | null>(() =>
     getAccessCooldownUntil()
   );
@@ -79,7 +78,6 @@ export const GuidesAccessGate: React.FC<GuidesAccessGateProps> = ({
 
     setLoading(true);
     setError(null);
-    setAttemptsRemaining(null);
     try {
       await verifyAccessCode(trimmed);
       setCode('');
@@ -90,7 +88,6 @@ export const GuidesAccessGate: React.FC<GuidesAccessGateProps> = ({
       const apiErr = err as Error & {
         status?: number;
         retryAfterSeconds?: number;
-        attemptsRemaining?: number;
       };
       const message =
         err instanceof Error ? err.message : 'Unable to verify access code.';
@@ -99,13 +96,10 @@ export const GuidesAccessGate: React.FC<GuidesAccessGateProps> = ({
         const lockSec =
           typeof apiErr.retryAfterSeconds === 'number' && apiErr.retryAfterSeconds > 0
             ? apiErr.retryAfterSeconds
-            : 15 * 60;
+            : 60 * 60;
         const until = Date.now() + lockSec * 1000;
         setCooldownUntil(until);
         setAccessCooldownUntil(until);
-        setAttemptsRemaining(0);
-      } else if (typeof apiErr.attemptsRemaining === 'number') {
-        setAttemptsRemaining(apiErr.attemptsRemaining);
       }
 
       setError(message);
@@ -170,21 +164,10 @@ export const GuidesAccessGate: React.FC<GuidesAccessGateProps> = ({
             className="p-3 rounded-md bg-red-50 border border-red-200 text-red-700 text-xs flex items-start gap-2"
           >
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <div className="space-y-0.5">
-              <div>
-                {isLockedOut
-                  ? `Too many failed attempts. Try again in ${formatCountdown(cooldownSeconds)}.`
-                  : error}
-              </div>
-              {!isLockedOut &&
-                attemptsRemaining !== null &&
-                attemptsRemaining > 0 &&
-                attemptsRemaining <= 5 && (
-                  <div className="text-red-600 font-medium">
-                    {attemptsRemaining}{' '}
-                    {attemptsRemaining === 1 ? 'attempt' : 'attempts'} remaining before temporary lockout.
-                  </div>
-                )}
+            <div>
+              {isLockedOut
+                ? `Too many failed attempts. Try again in ${formatCountdown(cooldownSeconds)}.`
+                : error}
             </div>
           </div>
         )}

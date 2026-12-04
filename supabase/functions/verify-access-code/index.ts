@@ -6,27 +6,14 @@ import {
   verifyVisitorOrAdmin,
 } from '../_shared/auth.ts';
 
-const MAX_BROWSER_ATTEMPTS = 25;
-const MAX_IP_ATTEMPTS = 25;
-const DECAY_WINDOW_MS = 2 * 60 * 60 * 1000;
+const MAX_ATTEMPTS = 25;
+const LOCKOUT_MS = 60 * 60 * 1000;
 
 interface RateLimitRow {
   ip_hash: string;
   attempts: number;
   window_started_at: string;
   blocked_until: string | null;
-}
-
-function getBrowserBlockDurationMs(attempts: number): number {
-  if (attempts >= 35) return 60 * 60 * 1000;
-  if (attempts >= 30) return 30 * 60 * 1000;
-  return 15 * 60 * 1000;
-}
-
-function getIpBlockDurationMs(attempts: number): number {
-  if (attempts >= 35) return 60 * 60 * 1000;
-  if (attempts >= 30) return 30 * 60 * 1000;
-  return 15 * 60 * 1000;
 }
 
 Deno.serve(async (req) => {
@@ -64,11 +51,6 @@ Deno.serve(async (req) => {
     }
 
     const supabase = getAdminClient();
-    const clientIp =
-      req.headers.get('cf-connecting-ip') ??
-      req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ??
-      'unknown';
-    const ipRateKey = await sha256Hex(`rl:ip:${clientIp}`);
     const now = new Date();
     const nowMs = now.getTime();
 
@@ -80,126 +62,75 @@ Deno.serve(async (req) => {
     const browserToken =
       normalizeBrowserToken(body.browserId) ??
       normalizeBrowserToken(req.headers.get('x-browser-id'));
-    const browserRateKey = browserToken
-      ? await sha256Hex(`rl:browser:${browserToken}`)
-      : null;
 
-    const rateKeys = browserRateKey ? [ipRateKey, browserRateKey] : [ipRateKey];
-    const { data: limitRows } = await supabase
-      .from('access_rate_limits')
-      .select('ip_hash, attempts, window_started_at, blocked_until')
-      .in('ip_hash', rateKeys);
-
-    const typedRows = (limitRows ?? []) as RateLimitRow[];
-    const ipLimitRow = typedRows.find((r) => r.ip_hash === ipRateKey) ?? null;
-    const browserLimitRow = browserRateKey
-      ? typedRows.find((r) => r.ip_hash === browserRateKey) ?? null
-      : null;
-
-    let maxBlockedUntilMs = 0;
-    for (const row of typedRows) {
-      if (row.blocked_until) {
-        const ts = new Date(row.blocked_until).getTime();
-        if (ts > maxBlockedUntilMs) maxBlockedUntilMs = ts;
-      }
+    if (!browserToken) {
+      return jsonResponse({ error: 'Browser verification token is required.' }, 400);
     }
 
-    if (maxBlockedUntilMs > nowMs) {
-      const retryAfterSeconds = Math.max(1, Math.ceil((maxBlockedUntilMs - nowMs) / 1000));
-      return jsonResponse(
-        {
-          error: 'Too many invalid attempts. Please try again later.',
-          retryAfterSeconds,
-          attemptsRemaining: 0,
-        },
-        429
-      );
+    const rateKey = await sha256Hex(`rl:v2:browser:${browserToken}`);
+    const { data: limitRow } = await supabase
+      .from('access_rate_limits')
+      .select('ip_hash, attempts, window_started_at, blocked_until')
+      .eq('ip_hash', rateKey)
+      .maybeSingle<RateLimitRow>();
+
+    if (limitRow?.blocked_until) {
+      const blockedUntilMs = new Date(limitRow.blocked_until).getTime();
+      if (blockedUntilMs > nowMs) {
+        const retryAfterSeconds = Math.max(1, Math.ceil((blockedUntilMs - nowMs) / 1000));
+        return jsonResponse(
+          {
+            error: 'Too many invalid attempts. Please try again in an hour.',
+            retryAfterSeconds,
+            attemptsRemaining: 0,
+          },
+          429
+        );
+      }
     }
 
     const recordInvalidAttempt = async (
       customMessage?: string,
       statusOverride?: number
     ) => {
-      const ipWindowExpired =
-        !ipLimitRow ||
-        nowMs - new Date(ipLimitRow.window_started_at).getTime() > DECAY_WINDOW_MS;
-      const nextIpAttempts = ipWindowExpired ? 1 : ipLimitRow.attempts + 1;
-      const ipBlockedMs =
-        nextIpAttempts >= MAX_IP_ATTEMPTS
-          ? getIpBlockDurationMs(nextIpAttempts)
-          : 0;
+      const priorLockExpired =
+        Boolean(limitRow?.blocked_until) &&
+        new Date(limitRow!.blocked_until!).getTime() <= nowMs;
+      const previousAttempts =
+        !limitRow || priorLockExpired || limitRow.attempts >= MAX_ATTEMPTS
+          ? 0
+          : limitRow.attempts;
+      const nextAttempts = previousAttempts + 1;
+      const shouldLock = nextAttempts >= MAX_ATTEMPTS;
 
-      const upserts: RateLimitRow[] = [
-        {
-          ip_hash: ipRateKey,
-          attempts: nextIpAttempts,
-          window_started_at: ipWindowExpired
-            ? now.toISOString()
-            : ipLimitRow!.window_started_at,
-          blocked_until:
-            ipBlockedMs > 0 ? new Date(nowMs + ipBlockedMs).toISOString() : null,
-        },
-      ];
+      await supabase.from('access_rate_limits').upsert({
+        ip_hash: rateKey,
+        attempts: nextAttempts,
+        window_started_at:
+          previousAttempts === 0 ? now.toISOString() : limitRow!.window_started_at,
+        blocked_until: shouldLock ? new Date(nowMs + LOCKOUT_MS).toISOString() : null,
+      });
 
-      let nextBrowserAttempts = 0;
-      let browserBlockedMs = 0;
-      if (browserRateKey) {
-        const browserWindowExpired =
-          !browserLimitRow ||
-          nowMs - new Date(browserLimitRow.window_started_at).getTime() > DECAY_WINDOW_MS;
-        nextBrowserAttempts = browserWindowExpired
-          ? 1
-          : browserLimitRow.attempts + 1;
-        browserBlockedMs =
-          nextBrowserAttempts >= MAX_BROWSER_ATTEMPTS
-            ? getBrowserBlockDurationMs(nextBrowserAttempts)
-            : 0;
-
-        upserts.push({
-          ip_hash: browserRateKey,
-          attempts: nextBrowserAttempts,
-          window_started_at: browserWindowExpired
-            ? now.toISOString()
-            : browserLimitRow!.window_started_at,
-          blocked_until:
-            browserBlockedMs > 0
-              ? new Date(nowMs + browserBlockedMs).toISOString()
-              : null,
-        });
-      }
-
-      await supabase.from('access_rate_limits').upsert(upserts);
-
-      const maxBlockMs = Math.max(ipBlockedMs, browserBlockedMs);
-      if (maxBlockMs > 0) {
+      if (shouldLock) {
         return jsonResponse(
           {
-            error: 'Too many invalid attempts. Please try again later.',
-            retryAfterSeconds: Math.ceil(maxBlockMs / 1000),
+            error: 'Too many invalid attempts. Please try again in an hour.',
+            retryAfterSeconds: Math.ceil(LOCKOUT_MS / 1000),
             attemptsRemaining: 0,
           },
           429
         );
       }
 
-      const ipRemaining = Math.max(0, MAX_IP_ATTEMPTS - nextIpAttempts);
-      const browserRemaining = browserRateKey
-        ? Math.max(0, MAX_BROWSER_ATTEMPTS - nextBrowserAttempts)
-        : ipRemaining;
-      const attemptsRemaining = Math.min(ipRemaining, browserRemaining);
-
       return jsonResponse(
         {
           error: customMessage ?? 'Invalid, already used, or expired access code.',
-          attemptsRemaining,
+          attemptsRemaining: Math.max(0, MAX_ATTEMPTS - nextAttempts),
         },
         statusOverride ?? 401
       );
     };
 
-    if (!browserToken) {
-      return await recordInvalidAttempt('Browser verification token is required.', 400);
-    }
     if (!/^\d{6}$/.test(rawCode)) {
       return await recordInvalidAttempt('Access code must be 6 digits.', 400);
     }
@@ -288,10 +219,8 @@ Deno.serve(async (req) => {
           return await recordInvalidAttempt('This access code is tied to another browser.');
         }
       } else if (codeRow!.used_at) {
-        // Legacy one-time code already redeemed prior to browser-binding migration
         return await recordInvalidAttempt();
       } else {
-        // Atomically bind this code on first use to this browser
         const { data: claimed, error: claimErr } = await supabase
           .from('access_codes')
           .update({
@@ -354,9 +283,7 @@ Deno.serve(async (req) => {
       }
     }
 
-    if (browserRateKey) {
-      await supabase.from('access_rate_limits').delete().eq('ip_hash', browserRateKey);
-    }
+    await supabase.from('access_rate_limits').delete().eq('ip_hash', rateKey);
 
     const rawBytes = new Uint8Array(32);
     crypto.getRandomValues(rawBytes);
