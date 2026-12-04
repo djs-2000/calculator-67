@@ -23,7 +23,7 @@ const DEFAULT_EMBEDDED_BLUEPRINTS: EmbeddedModuleBlueprint[] = [
     description:
       'Applied probability and projectile mechanics simulation modeling parabolic release angles, lateral intercept vectors, expected-value decision trees, and discrete interval budgeting.',
     categorySlug: 'tactics-logic',
-    embed_url: 'https://retro-bowl-six.vercel.app/',
+    embed_url: '/modules/retro-bowl/index.html',
   },
   {
     slug: 'drivemad-kinematics',
@@ -87,12 +87,13 @@ export function mergeDefaultEmbeddedModules(
       if (
         lowerSlug === 'retrobowl-kinematics' ||
         lowerSlug === 'retro-bowl' ||
+        lowerSlug === 'retrobowl' ||
         lowerTitle.includes('retro bowl')
       ) {
         return {
           ...g,
           mode: 'embed',
-          embed_url: 'https://retro-bowl-six.vercel.app/',
+          embed_url: '/modules/retro-bowl/index.html',
           external_url: null,
         };
       }

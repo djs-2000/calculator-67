@@ -128,6 +128,13 @@ Deno.serve(async (req) => {
           lowerTitle.includes('geometry dash')
         ) {
           selfHostedEmbed = '/modules/geometry-dash/index.html';
+        } else if (
+          lowerSlug === 'retrobowl-kinematics' ||
+          lowerSlug === 'retro-bowl' ||
+          lowerSlug === 'retrobowl' ||
+          lowerTitle.includes('retro bowl')
+        ) {
+          selfHostedEmbed = '/modules/retro-bowl/index.html';
         }
 
         return {
@@ -164,7 +171,7 @@ Deno.serve(async (req) => {
         description:
           'Applied probability and projectile mechanics simulation modeling parabolic release angles, lateral intercept vectors, expected-value decision trees, and discrete interval budgeting.',
         category_id: catBySlug.get('tactics-logic') ?? fallbackCatId,
-        embed_url: 'https://retro-bowl-six.vercel.app/',
+        embed_url: '/modules/retro-bowl/index.html',
       },
       {
         slug: 'drivemad-kinematics',

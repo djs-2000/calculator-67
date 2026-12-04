@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta http-equiv="pragma" content="no-cache" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0"
+    />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta charset="utf-8" />
+
+    <title>Parabolic Trajectory &amp; Expected Value Lab</title>
+
+    <style>
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        border: 0;
+        overflow: hidden;
+        background: #000000;
+        color: #cccccc;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      div.gm4html5_div_class {
+        margin: 0;
+        padding: 0;
+        border: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        height: 100%;
+      }
+      #canvas {
+        display: block;
+        aspect-ratio: 16 / 9;
+        width: min(100vw, 177.7778vh);
+        height: min(100vh, 56.25vw);
+        image-rendering: optimizeSpeed;
+        -webkit-interpolation-mode: nearest-neighbor;
+        -ms-touch-action: none;
+        touch-action: none;
+        margin: 0;
+        padding: 0;
+        border: 0;
+      }
+      :-webkit-full-screen #canvas,
+      :-webkit-full-screen {
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+
+  <body>
+    <div class="gm4html5_div_class" id="gm4html5_div_id">
+      <img
+        src="html5game/splash.png"
+        id="GM4HTML5_loadingscreen"
+        alt="Loading simulation"
+        style="display: none"
+      />
+
+      <canvas id="canvas" width="960" height="540">
+        <p>Your browser does not support HTML5 canvas.</p>
+      </canvas>
+    </div>
+
+    <script>
+      window.PokiSDK_OK = false;
+      window.PokiSDK_loadState = 0;
+      window.PokiSDK = {
+        init: function () {
+          return Promise.resolve();
+        },
+        gameLoadingStart: function () {},
+        gameLoadingProgress: function () {},
+        gameLoadingFinished: function () {},
+        gameplayStart: function () {},
+        gameplayStop: function () {},
+        happyTime: function () {},
+        commercialBreak: function () {
+          return Promise.resolve(false);
+        },
+        rewardedBreak: function () {
+          return Promise.resolve(false);
+        },
+        getURLParam: function (name) {
+          try {
+            return new URLSearchParams(window.location.search).get(name) || "";
+          } catch (e) {
+            return "";
+          }
+        },
+      };
+    </script>
+    <script type="text/javascript" src="html5game/RetroBowl.js?WAEAC=1633155445"></script>
+    <script>
+      window.onload = function () {
+        if (typeof GameMaker_Init === "function") {
+          GameMaker_Init();
+        }
+      };
+    </script>
+  </body>
+</html>

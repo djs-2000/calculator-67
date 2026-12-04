@@ -189,7 +189,7 @@ FROM public.game_categories WHERE slug = 'physics-motion'
 ON CONFLICT (slug) DO NOTHING;
 
 INSERT INTO public.games (slug, title, description, category_id, thumbnail_url, play_mode, embed_url, external_url, is_active)
-SELECT 'retrobowl-kinematics', 'Retro Bowl — Parabolic Trajectory & Expected Value Lab', 'Applied probability and projectile mechanics simulation modeling parabolic release angles, lateral intercept vectors, expected-value decision trees, and discrete interval budgeting.', id, '', 'embed', 'https://retro-bowl-six.vercel.app/', NULL, true
+SELECT 'retrobowl-kinematics', 'Retro Bowl — Parabolic Trajectory & Expected Value Lab', 'Applied probability and projectile mechanics simulation modeling parabolic release angles, lateral intercept vectors, expected-value decision trees, and discrete interval budgeting.', id, '', 'embed', '/modules/retro-bowl/index.html', NULL, true
 FROM public.game_categories WHERE slug = 'tactics-logic'
 ON CONFLICT (slug) DO NOTHING;
 
