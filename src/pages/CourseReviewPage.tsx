@@ -5,7 +5,7 @@ import {
   CheckCircle2,
   XCircle,
   BookOpen,
-} from 'lucide-react';
+} from '../components/Icons';
 import { MATH_COURSES, findCoursePage } from '../math';
 
 interface CourseReviewPageProps {

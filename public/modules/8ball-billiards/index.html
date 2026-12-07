@@ -1,23 +1,35 @@
-<html>
+<!DOCTYPE html>
+<html lang="en">
 <head>
-
-   <meta content="text/html;charset=utf-8" http-equiv="Content-Type">
-   <meta content="utf-8" http-equiv="encoding">
-   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, minimal-ui" />
-   <meta property="og:image" content="8-ball-billiards-classic.png" />
-
-   <title>8 Ball Billiards Classic - Games235</title>
-
-   <style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}#mygame{width:100%;height:100%}</style>
-
-   
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, minimal-ui" />
+  <title>8 Ball Billiards Classic</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #000;
+      overflow: hidden;
+    }
+    #mygame {
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+  <script>
+    window.famobi_gameID = "8-ball-billiards-classic";
+    window.famobi_gameJS = ["js/all.js"];
+    (function (d, url, fgJS, firstJS) {
+      fgJS = d.createElement("script");
+      firstJS = d.getElementsByTagName("script")[0];
+      fgJS.src = url;
+      firstJS.parentNode.insertBefore(fgJS, firstJS);
+    })(document, "js/start.js");
+  </script>
 </head>
-
 <body>
-  <center>
-      <div id="mygame"></div>
-  </center>
-
+  <div id="mygame"></div>
 </body>
-
 </html>

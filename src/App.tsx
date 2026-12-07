@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { lazy, Suspense, useState, useEffect } from 'react';
 import { Navbar } from './components/Navbar';
 import { useRouter } from './lib/router';
 import { isSupabaseClientConfigured, resolveBackendMode } from './lib/supabase';
@@ -8,12 +8,25 @@ import {
   signOutAccessSession,
 } from './lib/api';
 import { CalculatorPage } from './pages/CalculatorPage';
-import { CoursesPage } from './pages/CoursesPage';
-import { CourseReviewPage } from './pages/CourseReviewPage';
-import { FormulasPage } from './pages/FormulasPage';
-import { GuidesPage } from './pages/GuidesPage';
-import { GuideDetailPage } from './pages/GuideDetailPage';
-import { AdminPage } from './pages/AdminPage';
+
+const CoursesPage = lazy(() =>
+  import('./pages/CoursesPage').then((m) => ({ default: m.CoursesPage }))
+);
+const CourseReviewPage = lazy(() =>
+  import('./pages/CourseReviewPage').then((m) => ({ default: m.CourseReviewPage }))
+);
+const FormulasPage = lazy(() =>
+  import('./pages/FormulasPage').then((m) => ({ default: m.FormulasPage }))
+);
+const GuidesPage = lazy(() =>
+  import('./pages/GuidesPage').then((m) => ({ default: m.GuidesPage }))
+);
+const GuideDetailPage = lazy(() =>
+  import('./pages/GuideDetailPage').then((m) => ({ default: m.GuideDetailPage }))
+);
+const AdminPage = lazy(() =>
+  import('./pages/AdminPage').then((m) => ({ default: m.AdminPage }))
+);
 
 export default function App() {
   const { pathname, navigate } = useRouter();
@@ -103,53 +116,61 @@ export default function App() {
       />
 
       <main className="flex-1">
-        {effectivePath === '/' && (
-          <CalculatorPage
-            onSecretSequence={handleUnlockPortal}
-            onNavigate={navigate}
-          />
-        )}
+        <Suspense
+          fallback={
+            <div className="min-h-[40vh] flex items-center justify-center text-xs text-slate-500">
+              Loading section...
+            </div>
+          }
+        >
+          {effectivePath === '/' && (
+            <CalculatorPage
+              onSecretSequence={handleUnlockPortal}
+              onNavigate={navigate}
+            />
+          )}
 
-        {effectivePath === '/courses' && <CoursesPage onNavigate={navigate} />}
+          {effectivePath === '/courses' && <CoursesPage onNavigate={navigate} />}
 
-        {effectivePath.startsWith('/courses/') && courseSegments.length >= 1 && (
-          <CourseReviewPage
-            courseSlug={courseSegments[0]}
-            pageSlug={courseSegments[1]}
-            onNavigate={navigate}
-          />
-        )}
+          {effectivePath.startsWith('/courses/') && courseSegments.length >= 1 && (
+            <CourseReviewPage
+              courseSlug={courseSegments[0]}
+              pageSlug={courseSegments[1]}
+              onNavigate={navigate}
+            />
+          )}
 
-        {effectivePath === '/formulas' && <FormulasPage onNavigate={navigate} />}
+          {effectivePath === '/formulas' && <FormulasPage onNavigate={navigate} />}
 
-        {portalUnlocked && effectivePath === '/guides' && (
-          <GuidesPage
-            backendConfigured={backendConfigured}
-            onNavigate={navigate}
-            onAuthChange={setGuidesAuthorized}
-          />
-        )}
+          {portalUnlocked && effectivePath === '/guides' && (
+            <GuidesPage
+              backendConfigured={backendConfigured}
+              onNavigate={navigate}
+              onAuthChange={setGuidesAuthorized}
+            />
+          )}
 
-        {portalUnlocked && effectivePath.startsWith('/guides/') && guideSlug && (
-          <GuideDetailPage
-            slug={guideSlug}
-            backendConfigured={backendConfigured}
-            onNavigate={navigate}
-            onAuthChange={setGuidesAuthorized}
-          />
-        )}
+          {portalUnlocked && effectivePath.startsWith('/guides/') && guideSlug && (
+            <GuideDetailPage
+              slug={guideSlug}
+              backendConfigured={backendConfigured}
+              onNavigate={navigate}
+              onAuthChange={setGuidesAuthorized}
+            />
+          )}
 
-        {portalUnlocked && effectivePath === '/admin' && (
-          <AdminPage backendConfigured={backendConfigured} />
-        )}
+          {portalUnlocked && effectivePath === '/admin' && (
+            <AdminPage backendConfigured={backendConfigured} />
+          )}
 
-        {!isKnownRoute && (
-          <CalculatorPage
-            onSecretSequence={handleUnlockPortal}
-            onNavigate={navigate}
-          />
-        )}
+          {!isKnownRoute && (
+            <CalculatorPage
+              onSecretSequence={handleUnlockPortal}
+              onNavigate={navigate}
+            />
+          )}
+        </Suspense>
       </main>
     </div>
   );
-};
+}

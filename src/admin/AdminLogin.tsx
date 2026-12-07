@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Shield, Loader2, AlertCircle } from 'lucide-react';
+import { Shield, Loader2, AlertCircle } from '../components/Icons';
 import { supabase, isSupabaseClientConfigured } from '../lib/supabase';
 import { verifyAdminRole } from '../lib/api';
 

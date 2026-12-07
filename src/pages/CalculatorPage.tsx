@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight, BookOpen } from 'lucide-react';
+import { ArrowRight, BookOpen } from '../components/Icons';
 import { CalculatorWidget } from '../calculator/CalculatorWidget';
 import { MATH_COURSES } from '../math';
 

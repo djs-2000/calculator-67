@@ -4,7 +4,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowRight,
-} from 'lucide-react';
+} from '../../components/Icons';
 
 type ModulePhaseState = 'READ_FIRST' | 'ACTIVE' | 'PAUSED' | 'COMPLETE';
 const GRID_DIMENSION = 18;

@@ -344,10 +344,17 @@ function resolveSelfHostedEmbed(slug: string, title: string): string | null {
       return bp.embed_url;
     }
   }
-  if (lowerTitle.includes('polytrack')) return '/modules/polytrack/index.html';
-  if (lowerTitle.includes('retro bowl')) return '/modules/retro-bowl/index.html';
-  if (lowerTitle.includes('drive mad')) return '/modules/drive-mad/index.html';
-  if (lowerTitle.includes('geometry dash')) return '/modules/geometry-dash/index.html';
+  for (const bp of EMBED_BLUEPRINTS) {
+    const folderMatch = bp.embed_url.match(/^\/modules\/([^/]+)\//i);
+    const folder = folderMatch?.[1]?.toLowerCase();
+    const spacedFolder = folder?.replace(/-/g, ' ');
+    if (
+      (folder && (lowerTitle.includes(folder) || lowerSlug.includes(folder))) ||
+      (spacedFolder && lowerTitle.includes(spacedFolder))
+    ) {
+      return bp.embed_url;
+    }
+  }
   return null;
 }
 

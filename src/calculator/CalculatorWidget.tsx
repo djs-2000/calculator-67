@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Delete } from 'lucide-react';
+import { Delete } from '../components/Icons';
 import {
   CalculatorError,
   evaluateCalculatorExpression,

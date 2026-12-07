@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, Loader2, AlertCircle } from 'lucide-react';
+import { Lock, Loader2, AlertCircle } from '../components/Icons';
 import {
   getAccessCooldownUntil,
   setAccessCooldownUntil,

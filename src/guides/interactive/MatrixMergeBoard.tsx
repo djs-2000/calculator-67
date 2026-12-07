@@ -4,7 +4,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowRight,
-} from 'lucide-react';
+} from '../../components/Icons';
 
 function initializeEmptyMatrix(): number[][] {
   return Array.from({ length: 4 }, () => [0, 0, 0, 0]);

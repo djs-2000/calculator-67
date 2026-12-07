@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { LogOut } from 'lucide-react';
+import { LogOut } from '../components/Icons';
 import { AccessCodeManager } from './AccessCodeManager';
 import { GuidesManager } from './GuidesManager';
 import { CategoryManager } from './CategoryManager';

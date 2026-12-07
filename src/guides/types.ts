@@ -25,6 +25,7 @@ export interface AccessCodeRecord {
   id: string;
   code_prefix: string;
   label: string | null;
+  batch_id?: string | null;
   is_active: boolean;
   expires_at: string | null;
   used_at: string | null;

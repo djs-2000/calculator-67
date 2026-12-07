@@ -278,18 +278,74 @@ const EXCLUDED_SLUGS = new Set([
   'motox3m2',
 ]);
 
-function resolveBlueprintForGuide(slug: string, title: string): EmbeddedModuleBlueprint | null {
+function normalizeModuleEmbedUrl(rawUrl: string | null | undefined): string | null {
+  const trimmed = (rawUrl ?? '').trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/^\/modules\/([a-z0-9-]+)\/?$/i);
+  if (match) {
+    return `/modules/${match[1].toLowerCase()}/index.html`;
+  }
+  return trimmed;
+}
+
+function resolveBlueprintForGuide(
+  slug: string,
+  title: string,
+  embedUrl?: string | null
+): EmbeddedModuleBlueprint | null {
   const lowerSlug = slug.toLowerCase();
   const lowerTitle = title.toLowerCase();
+  const normalizedUrl = normalizeModuleEmbedUrl(embedUrl)?.toLowerCase() ?? '';
+
   for (const bp of DEFAULT_EMBEDDED_BLUEPRINTS) {
-    if (bp.slug === lowerSlug || bp.aliases?.includes(lowerSlug)) {
+    if (
+      bp.slug === lowerSlug ||
+      bp.aliases?.includes(lowerSlug) ||
+      (normalizedUrl && normalizedUrl === bp.embed_url.toLowerCase())
+    ) {
       return bp;
     }
   }
-  if (lowerTitle.includes('polytrack')) return DEFAULT_EMBEDDED_BLUEPRINTS[0];
-  if (lowerTitle.includes('retro bowl')) return DEFAULT_EMBEDDED_BLUEPRINTS[1];
-  if (lowerTitle.includes('drive mad')) return DEFAULT_EMBEDDED_BLUEPRINTS[2];
-  if (lowerTitle.includes('geometry dash')) return DEFAULT_EMBEDDED_BLUEPRINTS[3];
+
+  for (const bp of DEFAULT_EMBEDDED_BLUEPRINTS) {
+    const folderMatch = bp.embed_url.match(/^\/modules\/([^/]+)\//i);
+    const folder = folderMatch?.[1]?.toLowerCase();
+    const spacedFolder = folder?.replace(/-/g, ' ');
+    if (
+      (folder && (lowerTitle.includes(folder) || lowerSlug.includes(folder))) ||
+      (spacedFolder && lowerTitle.includes(spacedFolder))
+    ) {
+      return bp;
+    }
+  }
+
+  if (lowerTitle.includes('field camp') || lowerTitle.includes("baldi")) {
+    return DEFAULT_EMBEDDED_BLUEPRINTS.find((b) => b.slug === 'baldis-basics-pathfinding') ?? null;
+  }
+  if (lowerTitle.includes('hamiltonian grid') || lowerTitle.includes('snake')) {
+    return DEFAULT_EMBEDDED_BLUEPRINTS.find((b) => b.slug === 'google-snake-grid') ?? null;
+  }
+  if (lowerTitle.includes('klondike') || lowerTitle.includes('solitaire')) {
+    return DEFAULT_EMBEDDED_BLUEPRINTS.find((b) => b.slug === 'google-solitaire-combinatorics') ?? null;
+  }
+  if (lowerTitle.includes('eaglercraft') || lowerTitle.includes('voxel') || lowerTitle.includes('minecraft')) {
+    return DEFAULT_EMBEDDED_BLUEPRINTS.find((b) => b.slug === 'minecraft-voxel-space') ?? null;
+  }
+  if (lowerTitle.includes('burgeria')) {
+    return DEFAULT_EMBEDDED_BLUEPRINTS.find((b) => b.slug === 'papas-burgeria-queueing') ?? null;
+  }
+  if (lowerTitle.includes('freezeria')) {
+    return DEFAULT_EMBEDDED_BLUEPRINTS.find((b) => b.slug === 'papas-freezeria-scheduling') ?? null;
+  }
+  if (lowerTitle.includes('pizzeria')) {
+    return DEFAULT_EMBEDDED_BLUEPRINTS.find((b) => b.slug === 'papas-pizzeria-partition') ?? null;
+  }
+  if (lowerTitle.includes('paper.io') || lowerTitle.includes('paperio')) {
+    return DEFAULT_EMBEDDED_BLUEPRINTS.find((b) => b.slug === 'paperio2-polygon-area') ?? null;
+  }
+  if (lowerTitle.includes('boundary precision') || lowerTitle.includes('hardest')) {
+    return DEFAULT_EMBEDDED_BLUEPRINTS.find((b) => b.slug === 'whg-periodic-motion') ?? null;
+  }
   return null;
 }
 
@@ -309,7 +365,7 @@ export function mergeDefaultEmbeddedModules(
       return true;
     })
     .map((g): GuideItem => {
-      const bp = resolveBlueprintForGuide(g.slug, g.title);
+      const bp = resolveBlueprintForGuide(g.slug, g.title, g.embed_url);
       if (bp) {
         return {
           ...g,
@@ -317,6 +373,10 @@ export function mergeDefaultEmbeddedModules(
           embed_url: bp.embed_url,
           external_url: null,
         };
+      }
+      const normalizedEmbed = normalizeModuleEmbedUrl(g.embed_url);
+      if (normalizedEmbed && normalizedEmbed !== g.embed_url) {
+        return { ...g, embed_url: normalizedEmbed };
       }
       return g;
     });

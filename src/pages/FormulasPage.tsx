@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Search, ArrowRight } from 'lucide-react';
+import { Search, ArrowRight } from '../components/Icons';
 import { MATH_COURSES } from '../math';
 
 interface FormulasPageProps {

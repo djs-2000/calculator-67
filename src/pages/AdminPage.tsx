@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Loader2 } from '../components/Icons';
 import { supabase } from '../lib/supabase';
 import { verifyAdminRole } from '../lib/api';
 import { AdminLogin } from '../admin/AdminLogin';
