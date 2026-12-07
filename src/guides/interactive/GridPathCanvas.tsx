@@ -58,23 +58,46 @@ export const GridPathCanvas: React.FC = () => {
   useEffect(() => {
     const handleKeyInput = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (e.key === 'ArrowUp' || e.key === 'w') {
+      const lower = e.key.toLowerCase();
+
+      if (lower === 'r') {
+        e.preventDefault();
+        initializeModule();
+        return;
+      }
+
+      if (e.key === ' ' || e.key === 'Enter' || lower === 'p') {
+        const isOnButton = e.target instanceof HTMLButtonElement;
+        if (lower === 'p' || !isOnButton) {
+          e.preventDefault();
+          if (moduleState === 'READ_FIRST' || moduleState === 'COMPLETE') {
+            initializeModule();
+          } else if (moduleState === 'ACTIVE') {
+            setModuleState('PAUSED');
+          } else if (moduleState === 'PAUSED') {
+            setModuleState('ACTIVE');
+          }
+          return;
+        }
+      }
+
+      if (e.key === 'ArrowUp' || lower === 'w') {
         e.preventDefault();
         updateTrajectoryVector([0, -1]);
-      } else if (e.key === 'ArrowDown' || e.key === 's') {
+      } else if (e.key === 'ArrowDown' || lower === 's') {
         e.preventDefault();
         updateTrajectoryVector([0, 1]);
-      } else if (e.key === 'ArrowLeft' || e.key === 'a') {
+      } else if (e.key === 'ArrowLeft' || lower === 'a') {
         e.preventDefault();
         updateTrajectoryVector([-1, 0]);
-      } else if (e.key === 'ArrowRight' || e.key === 'd') {
+      } else if (e.key === 'ArrowRight' || lower === 'd') {
         e.preventDefault();
         updateTrajectoryVector([1, 0]);
       }
     };
     window.addEventListener('keydown', handleKeyInput);
     return () => window.removeEventListener('keydown', handleKeyInput);
-  }, [updateTrajectoryVector]);
+  }, [initializeModule, moduleState, updateTrajectoryVector]);
 
   useEffect(() => {
     if (moduleState !== 'ACTIVE') return;

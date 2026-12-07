@@ -17,7 +17,9 @@ interface RateLimitRow {
   blocked_until: string | null;
 }
 
-export async function requireAdmin(req: Request) {
+export type StaffRole = 'admin' | 'code_manager';
+
+async function getStaffContext(req: Request, allowedRoles: StaffRole[]) {
   const supabase = getSupabaseAdmin();
   if (!supabase) return { unconfigured: true as const };
 
@@ -32,20 +34,36 @@ export async function requireAdmin(req: Request) {
     .from('admin_users')
     .select('user_id, email, role')
     .eq('user_id', userData.user.id)
-    .eq('role', 'admin')
+    .in('role', allowedRoles)
     .maybeSingle();
 
   if (!adminRow) return null;
-  return { supabase, user: userData.user, admin: adminRow };
+  return {
+    supabase,
+    user: userData.user,
+    admin: adminRow as { user_id: string; email: string; role: StaffRole },
+  };
+}
+
+export async function requireAdmin(req: Request) {
+  return getStaffContext(req, ['admin']);
+}
+
+export async function requireCodeManager(req: Request) {
+  return getStaffContext(req, ['admin', 'code_manager']);
 }
 
 export async function verifyVisitorOrAdmin(req: Request) {
   const supabase = getSupabaseAdmin();
   if (!supabase) return { authorized: false as const, unconfigured: true as const };
 
-  const adminCheck = await requireAdmin(req);
-  if (adminCheck && !('unconfigured' in adminCheck)) {
-    return { authorized: true as const, role: 'admin' as const, supabase };
+  const staffCheck = await requireCodeManager(req);
+  if (staffCheck && !('unconfigured' in staffCheck)) {
+    return {
+      authorized: true as const,
+      role: staffCheck.admin.role,
+      supabase,
+    };
   }
 
   const rawSession = req.headers['x-access-session'];

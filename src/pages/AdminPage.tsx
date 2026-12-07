@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Loader2 } from '../components/Icons';
 import { supabase } from '../lib/supabase';
-import { verifyAdminRole } from '../lib/api';
+import { verifyAdminRole, type StaffRole } from '../lib/api';
 import { AdminLogin } from '../admin/AdminLogin';
 import { AdminDashboard } from '../admin/AdminDashboard';
 
@@ -11,11 +11,13 @@ interface AdminPageProps {
 
 export const AdminPage: React.FC<AdminPageProps> = ({ backendConfigured }) => {
   const [checking, setChecking] = useState(true);
-  const [adminEmail, setAdminEmail] = useState<string | null>(null);
+  const [staff, setStaff] = useState<{ email: string; role: StaffRole } | null>(
+    null
+  );
 
   const checkSession = useCallback(async () => {
     if (!supabase || !backendConfigured) {
-      setAdminEmail(null);
+      setStaff(null);
       setChecking(false);
       return;
     }
@@ -24,13 +26,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({ backendConfigured }) => {
     try {
       const { data } = await supabase.auth.getSession();
       if (!data.session) {
-        setAdminEmail(null);
+        setStaff(null);
         return;
       }
       const res = await verifyAdminRole();
-      setAdminEmail(res.admin.email);
+      setStaff({ email: res.admin.email, role: res.admin.role });
     } catch {
-      setAdminEmail(null);
+      setStaff(null);
     } finally {
       setChecking(false);
     }
@@ -44,7 +46,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ backendConfigured }) => {
     if (supabase) {
       await supabase.auth.signOut().catch(() => undefined);
     }
-    setAdminEmail(null);
+    setStaff(null);
   };
 
   if (checking) {
@@ -58,12 +60,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({ backendConfigured }) => {
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
-      {adminEmail ? (
-        <AdminDashboard adminEmail={adminEmail} onSignOut={handleSignOut} />
+      {staff ? (
+        <AdminDashboard
+          adminEmail={staff.email}
+          adminRole={staff.role}
+          onSignOut={handleSignOut}
+        />
       ) : (
         <AdminLogin
           backendConfigured={backendConfigured}
-          onAuthenticated={(email) => setAdminEmail(email)}
+          onAuthenticated={(authStaff) => setStaff(authStaff)}
         />
       )}
     </div>

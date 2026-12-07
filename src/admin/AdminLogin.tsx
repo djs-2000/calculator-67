@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { Shield, Loader2, AlertCircle } from '../components/Icons';
 import { supabase, isSupabaseClientConfigured } from '../lib/supabase';
-import { verifyAdminRole } from '../lib/api';
+import { verifyAdminRole, type StaffRole } from '../lib/api';
 
 interface AdminLoginProps {
-  onAuthenticated: (email: string) => void;
+  onAuthenticated: (staff: { email: string; role: StaffRole }) => void;
   backendConfigured: boolean;
 }
 
@@ -47,7 +47,10 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
       }
 
       const roleRes = await verifyAdminRole();
-      onAuthenticated(roleRes.admin.email);
+      onAuthenticated({
+        email: roleRes.admin.email,
+        role: roleRes.admin.role,
+      });
     } catch (err) {
       await supabase.auth.signOut().catch(() => undefined);
       const status = (err as { status?: number })?.status;
@@ -69,9 +72,9 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
         <Shield className="w-5 h-5" />
       </div>
 
-      <h1 className="text-xl font-semibold text-slate-900">Administrator Sign In</h1>
+      <h1 className="text-xl font-semibold text-slate-900">Staff &amp; Administrator Sign In</h1>
       <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
-        Sign in with a verified administrator account to manage access codes and guides.
+        Sign in with a verified administrator or code manager account.
       </p>
 
       {!configured && (

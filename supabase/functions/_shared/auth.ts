@@ -20,19 +20,20 @@ export async function sha256Hex(input: string): Promise<string> {
     .join('');
 }
 
-export async function requireAdmin(req: Request) {
+export type StaffRole = 'admin' | 'code_manager';
+
+async function getStaffContext(req: Request, allowedRoles: StaffRole[]) {
   const authHeader = req.headers.get('Authorization') ?? '';
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
   const token = match ? match[1].trim() : '';
   if (!token) {
-    console.error('[requireAdmin] Missing Bearer token');
     return null;
   }
 
   const supabase = getAdminClient();
   const { data: userData, error } = await supabase.auth.getUser(token);
   if (error || !userData?.user) {
-    console.error('[requireAdmin] auth.getUser failed:', error?.message ?? 'no user');
+    console.error('[auth] auth.getUser failed:', error?.message ?? 'no user');
     return null;
   }
 
@@ -40,20 +41,31 @@ export async function requireAdmin(req: Request) {
     .from('admin_users')
     .select('user_id, email, role')
     .eq('user_id', userData.user.id)
-    .eq('role', 'admin')
+    .in('role', allowedRoles)
     .maybeSingle();
 
   if (dbError) {
-    console.error('[requireAdmin] admin_users lookup failed:', dbError.message);
+    console.error('[auth] admin_users lookup failed:', dbError.message);
     return null;
   }
 
   if (!adminRow) {
-    console.error('[requireAdmin] No admin_users row for user:', userData.user.id);
     return null;
   }
 
-  return { supabase, user: userData.user, admin: adminRow };
+  return {
+    supabase,
+    user: userData.user,
+    admin: adminRow as { user_id: string; email: string; role: StaffRole },
+  };
+}
+
+export async function requireAdmin(req: Request) {
+  return getStaffContext(req, ['admin']);
+}
+
+export async function requireCodeManager(req: Request) {
+  return getStaffContext(req, ['admin', 'code_manager']);
 }
 
 export function normalizeBrowserToken(raw: unknown): string | null {
@@ -65,9 +77,13 @@ export function normalizeBrowserToken(raw: unknown): string | null {
 }
 
 export async function verifyVisitorOrAdmin(req: Request) {
-  const adminCtx = await requireAdmin(req);
-  if (adminCtx) {
-    return { authorized: true as const, role: 'admin' as const, supabase: adminCtx.supabase };
+  const staffCtx = await requireCodeManager(req);
+  if (staffCtx) {
+    return {
+      authorized: true as const,
+      role: staffCtx.admin.role,
+      supabase: staffCtx.supabase,
+    };
   }
 
   const sessionToken = (req.headers.get('x-access-session') ?? '').trim();

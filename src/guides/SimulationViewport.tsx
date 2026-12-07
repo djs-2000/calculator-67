@@ -20,36 +20,31 @@ export const SimulationViewport: React.FC<SimulationViewportProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [cssFullscreen, setCssFullscreen] = useState(false);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
-  useEffect(() => {
-    const onFsChange = () => {
-      const active = Boolean(document.fullscreenElement);
-      setIsFullscreen(active || cssFullscreen);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && cssFullscreen) {
-        setCssFullscreen(false);
-        setIsFullscreen(false);
-      }
-    };
-    document.addEventListener('fullscreenchange', onFsChange);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('fullscreenchange', onFsChange);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [cssFullscreen]);
+  const focusSimulationIframe = useCallback(() => {
+    const frame = iframeRef.current;
+    if (!frame) return;
+    try {
+      frame.focus({ preventScroll: true });
+      frame.contentWindow?.focus();
+    } catch {
+      // Ignore cross-origin focus errors
+    }
+  }, []);
 
   const toggleFullscreen = useCallback(async () => {
     if (document.fullscreenElement) {
       await document.exitFullscreen().catch(() => undefined);
       setCssFullscreen(false);
       setIsFullscreen(false);
+      setTimeout(focusSimulationIframe, 60);
       return;
     }
     if (cssFullscreen) {
       setCssFullscreen(false);
       setIsFullscreen(false);
+      setTimeout(focusSimulationIframe, 60);
       return;
     }
 
@@ -60,6 +55,7 @@ export const SimulationViewport: React.FC<SimulationViewportProps> = ({
       try {
         await target.requestFullscreen();
         setIsFullscreen(true);
+        setTimeout(focusSimulationIframe, 60);
         return;
       } catch {
         // Fallback for browsers such as iPad Safari that restrict element fullscreen
@@ -68,6 +64,7 @@ export const SimulationViewport: React.FC<SimulationViewportProps> = ({
       try {
         await target.webkitRequestFullscreen();
         setIsFullscreen(true);
+        setTimeout(focusSimulationIframe, 60);
         return;
       } catch {
         // Fallback below
@@ -76,7 +73,76 @@ export const SimulationViewport: React.FC<SimulationViewportProps> = ({
 
     setCssFullscreen(true);
     setIsFullscreen(true);
-  }, [cssFullscreen]);
+    setTimeout(focusSimulationIframe, 60);
+  }, [cssFullscreen, focusSimulationIframe]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const active = Boolean(document.fullscreenElement);
+      setIsFullscreen(active || cssFullscreen);
+      if (active) {
+        setTimeout(focusSimulationIframe, 60);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && cssFullscreen) {
+        setCssFullscreen(false);
+        setIsFullscreen(false);
+        return;
+      }
+
+      if (e.altKey && e.key.toLowerCase() === 'f' && revealed && moduleItem.mode === 'embed') {
+        e.preventDefault();
+        void toggleFullscreen();
+        return;
+      }
+
+      if (
+        revealed &&
+        moduleItem.mode === 'embed' &&
+        (e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight' ||
+          e.key === ' ')
+      ) {
+        const target = e.target as HTMLElement | null;
+        if (
+          target instanceof HTMLInputElement ||
+          target instanceof HTMLTextAreaElement ||
+          target instanceof HTMLSelectElement ||
+          target instanceof HTMLButtonElement ||
+          target instanceof HTMLAnchorElement
+        ) {
+          return;
+        }
+        e.preventDefault();
+        focusSimulationIframe();
+      }
+    };
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin !== window.location.origin) return;
+      if (e.data && typeof e.data === 'object' && e.data.type === 'kbd-toggle-fullscreen') {
+        void toggleFullscreen();
+      }
+    };
+
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('message', onMessage);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('message', onMessage);
+    };
+  }, [cssFullscreen, focusSimulationIframe, moduleItem.mode, revealed, toggleFullscreen]);
+
+  useEffect(() => {
+    if (revealed && moduleItem.mode === 'embed') {
+      const id = window.setTimeout(focusSimulationIframe, 80);
+      return () => window.clearTimeout(id);
+    }
+  }, [revealed, moduleItem.mode, focusSimulationIframe]);
 
   const renderInteractiveModule = () => {
     switch (moduleItem.slug) {
@@ -188,6 +254,13 @@ export const SimulationViewport: React.FC<SimulationViewportProps> = ({
                   <div className="flex items-center gap-4">
                     <button
                       type="button"
+                      onClick={focusSimulationIframe}
+                      className="underline underline-offset-4 bg-transparent p-0 cursor-pointer text-[#555555]"
+                    >
+                      Focus Keys
+                    </button>
+                    <button
+                      type="button"
                       onClick={toggleFullscreen}
                       className="inline-flex items-center gap-1.5 underline underline-offset-4 bg-transparent p-0 cursor-pointer text-[#333333]"
                     >
@@ -222,17 +295,19 @@ export const SimulationViewport: React.FC<SimulationViewportProps> = ({
                   }
                 >
                   <iframe
+                    ref={iframeRef}
                     src={raw}
                     title={moduleItem.title}
-                    className="w-full h-full border-0"
+                    tabIndex={0}
+                    onLoad={focusSimulationIframe}
+                    className="w-full h-full border-0 focus:outline-none"
                     allow="autoplay; fullscreen; pointer-lock"
                     allowFullScreen
                   />
                 </div>
                 {!isFullscreen && !cssFullscreen && (
                   <p className="text-xs italic text-[#555555]">
-                    Figure 1.1b: Click inside the simulation viewport to focus keyboard or
-                    pointer vectors.
+                    Figure 1.1b: Simulation viewport auto-focuses for keyboard control (press ? or F1 inside for keyboard guide; Alt+F toggles fullscreen).
                   </p>
                 )}
               </div>

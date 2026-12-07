@@ -1,8 +1,9 @@
 import { corsHeaders, jsonResponse } from '../_shared/cors.ts';
-import { requireAdmin, sha256Hex } from '../_shared/auth.ts';
+import { requireAdmin, requireCodeManager, sha256Hex } from '../_shared/auth.ts';
 
 const MAX_BULK_COUNT = 100;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function generateSecureCode(length = 6): string {
   const digits = '0123456789';
@@ -52,7 +53,184 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const admin = await requireAdmin(req);
+    const reqUrl = new URL(req.url);
+    const resource = reqUrl.searchParams.get('resource')?.trim() ?? '';
+
+    if (resource === 'staff') {
+      const staffAny = await requireCodeManager(req);
+      if (!staffAny) {
+        return jsonResponse({ error: 'Unauthorized.' }, 401);
+      }
+      const admin = await requireAdmin(req);
+      if (!admin) {
+        return jsonResponse(
+          { error: 'Forbidden. Only full administrators can manage staff roles.' },
+          403
+        );
+      }
+
+      const { supabase, user } = admin;
+
+      if (req.method === 'GET') {
+        const { data, error } = await supabase
+          .from('admin_users')
+          .select('user_id, email, role, created_at')
+          .order('created_at', { ascending: true });
+        if (error) {
+          return jsonResponse({ error: 'Failed to load staff roles.' }, 500);
+        }
+        return jsonResponse({ staff: data ?? [] });
+      }
+
+      if (req.method === 'POST') {
+        const body = (await req.json().catch(() => ({}))) as {
+          email?: unknown;
+          password?: unknown;
+        };
+        const cleanEmail =
+          typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 160) : '';
+        const rawPassword = typeof body.password === 'string' ? body.password : '';
+
+        if (!cleanEmail || !EMAIL_RE.test(cleanEmail)) {
+          return jsonResponse({ error: 'Enter a valid email address.' }, 400);
+        }
+        if (rawPassword && (rawPassword.length < 8 || rawPassword.length > 128)) {
+          return jsonResponse(
+            { error: 'Password must be between 8 and 128 characters.' },
+            400
+          );
+        }
+
+        const { data: existingStaff } = await supabase
+          .from('admin_users')
+          .select('user_id, email, role')
+          .ilike('email', cleanEmail)
+          .maybeSingle();
+
+        if (existingStaff) {
+          if (existingStaff.role === 'admin') {
+            return jsonResponse(
+              { error: 'This email already belongs to a full administrator account.' },
+              409
+            );
+          }
+          return jsonResponse(
+            { error: 'This account already has Code Manager access.' },
+            409
+          );
+        }
+
+        let targetUserId: string | null = null;
+        let createdAuthUser = false;
+
+        for (let page = 1; page <= 5; page++) {
+          const { data: listData, error: listErr } = await supabase.auth.admin.listUsers({
+            page,
+            perPage: 200,
+          });
+          if (listErr) break;
+          const users = listData?.users ?? [];
+          const found = users.find((u) => (u.email ?? '').toLowerCase() === cleanEmail);
+          if (found) {
+            targetUserId = found.id;
+            break;
+          }
+          if (users.length < 200) break;
+        }
+
+        if (!targetUserId) {
+          if (!rawPassword) {
+            return jsonResponse(
+              {
+                error:
+                  'No existing user found with this email. Enter an initial password (8+ characters) to create their Code Manager login.',
+              },
+              400
+            );
+          }
+          const { data: created, error: createErr } = await supabase.auth.admin.createUser({
+            email: cleanEmail,
+            password: rawPassword,
+            email_confirm: true,
+          });
+          if (createErr || !created?.user) {
+            return jsonResponse(
+              { error: createErr?.message || 'Unable to create login account.' },
+              400
+            );
+          }
+          targetUserId = created.user.id;
+          createdAuthUser = true;
+        }
+
+        const { data: insertedStaff, error: insertErr } = await supabase
+          .from('admin_users')
+          .insert({
+            user_id: targetUserId,
+            email: cleanEmail,
+            role: 'code_manager',
+          })
+          .select('user_id, email, role, created_at')
+          .single();
+
+        if (insertErr || !insertedStaff) {
+          const msg = insertErr?.message ?? '';
+          if (msg.includes('admin_users_role_check')) {
+            return jsonResponse(
+              {
+                error:
+                  'Database migration 009_code_manager_role.sql is required before adding code managers.',
+              },
+              500
+            );
+          }
+          return jsonResponse({ error: 'Unable to grant Code Manager role.' }, 500);
+        }
+
+        return jsonResponse({ staff: insertedStaff, createdAuthUser }, 201);
+      }
+
+      if (req.method === 'DELETE') {
+        const userId = reqUrl.searchParams.get('userId')?.trim() ?? '';
+        if (!userId || !UUID_RE.test(userId)) {
+          return jsonResponse({ error: 'Missing or invalid user id.' }, 400);
+        }
+        if (userId === user.id) {
+          return jsonResponse({ error: 'Cannot remove your own administrator access.' }, 400);
+        }
+
+        const { data: targetRow } = await supabase
+          .from('admin_users')
+          .select('user_id, role')
+          .eq('user_id', userId)
+          .maybeSingle();
+
+        if (!targetRow) {
+          return jsonResponse({ error: 'Staff account not found.' }, 404);
+        }
+        if (targetRow.role !== 'code_manager') {
+          return jsonResponse(
+            { error: 'Full administrator accounts cannot be removed here.' },
+            403
+          );
+        }
+
+        const { error: delErr } = await supabase
+          .from('admin_users')
+          .delete()
+          .eq('user_id', userId)
+          .eq('role', 'code_manager');
+
+        if (delErr) {
+          return jsonResponse({ error: 'Unable to revoke Code Manager access.' }, 500);
+        }
+        return jsonResponse({ removed: true });
+      }
+
+      return jsonResponse({ error: 'Method not allowed' }, 405);
+    }
+
+    const admin = await requireCodeManager(req);
     if (!admin) {
       return jsonResponse({ error: 'Unauthorized.' }, 401);
     }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 
 type SimulationPhase = 'READ_FIRST' | 'ACTIVE' | 'COMPLETE' | 'CLEARED';
 
@@ -10,6 +10,34 @@ export const ReflectionCanvas: React.FC = () => {
     Number(localStorage.getItem('calc_reflection_benchmark') || '0')
   );
   const [phaseCount, setPhaseCount] = useState(1);
+
+  const initializeSimulation = useCallback(() => {
+    setAccuracyRate(0);
+    setModuleState('ACTIVE');
+    setPhaseCount((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      const lower = e.key.toLowerCase();
+      if (lower === 'r') {
+        e.preventDefault();
+        initializeSimulation();
+        return;
+      }
+      if (
+        moduleState !== 'ACTIVE' &&
+        (e.key === ' ' || e.key === 'Enter') &&
+        !(e.target instanceof HTMLButtonElement)
+      ) {
+        e.preventDefault();
+        initializeSimulation();
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, [initializeSimulation, moduleState]);
 
   useEffect(() => {
     if (moduleState !== 'ACTIVE') return;
@@ -55,12 +83,23 @@ export const ReflectionCanvas: React.FC = () => {
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowRight' || e.key === 'd') rightPressed = true;
-      if (e.key === 'ArrowLeft' || e.key === 'a') leftPressed = true;
+      const lower = e.key.toLowerCase();
+      if (e.key === 'ArrowRight' || lower === 'd') {
+        e.preventDefault();
+        rightPressed = true;
+      }
+      if (e.key === 'ArrowLeft' || lower === 'a') {
+        e.preventDefault();
+        leftPressed = true;
+      }
+      if (e.key === ' ') {
+        e.preventDefault();
+      }
     };
     const handleKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowRight' || e.key === 'd') rightPressed = false;
-      if (e.key === 'ArrowLeft' || e.key === 'a') leftPressed = false;
+      const lower = e.key.toLowerCase();
+      if (e.key === 'ArrowRight' || lower === 'd') rightPressed = false;
+      if (e.key === 'ArrowLeft' || lower === 'a') leftPressed = false;
     };
     const handlePointerMove = (e: PointerEvent) => {
       const rect = canvas.getBoundingClientRect();
@@ -154,12 +193,6 @@ export const ReflectionCanvas: React.FC = () => {
       canvas.removeEventListener('pointermove', handlePointerMove);
     };
   }, [moduleState, phaseCount]);
-
-  const initializeSimulation = () => {
-    setAccuracyRate(0);
-    setModuleState('ACTIVE');
-    setPhaseCount((n) => n + 1);
-  };
 
   return (
     <div

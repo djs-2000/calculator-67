@@ -174,7 +174,7 @@ export async function verifyAccessCode(code: string) {
 export async function checkAuthorizationStatus() {
   return requestJson<{
     authorized: boolean;
-    role: 'admin' | 'visitor';
+    role: 'admin' | 'code_manager' | 'visitor';
     expiresAt: string | null;
   }>('/api/access/session', 'verify-access-code', {
     method: 'GET',
@@ -212,9 +212,18 @@ export async function fetchProtectedCatalog() {
   return data;
 }
 
+export type StaffRole = 'admin' | 'code_manager';
+
+export interface StaffAccount {
+  user_id: string;
+  email: string;
+  role: StaffRole;
+  created_at?: string;
+}
+
 export async function verifyAdminRole() {
   const data = await requestJson<{
-    admin?: { user_id: string; email: string; role: string };
+    admin?: { user_id: string; email: string; role: StaffRole };
   }>('/api/admin/me', 'admin-access-codes', {
     method: 'GET',
     includeAdminAuth: true,
@@ -222,7 +231,15 @@ export async function verifyAdminRole() {
   if (!data.admin?.email) {
     throw new Error('Unauthorized.');
   }
-  return { admin: data.admin };
+  const normalizedRole: StaffRole =
+    data.admin.role === 'code_manager' ? 'code_manager' : 'admin';
+  return {
+    admin: {
+      user_id: data.admin.user_id,
+      email: data.admin.email,
+      role: normalizedRole,
+    },
+  };
 }
 
 export async function fetchAdminAccessCodes() {
@@ -390,6 +407,43 @@ export async function deleteAdminCategory(id: string) {
     {
       method: 'DELETE',
       query: `id=${encodeURIComponent(id)}`,
+      includeAdminAuth: true,
+    }
+  );
+}
+
+export async function fetchAdminStaff() {
+  return requestJson<{ staff: StaffAccount[] }>(
+    '/api/admin/staff',
+    'admin-access-codes',
+    {
+      method: 'GET',
+      query: 'resource=staff',
+      includeAdminAuth: true,
+    }
+  );
+}
+
+export async function addCodeManager(payload: { email: string; password?: string }) {
+  return requestJson<{ staff: StaffAccount; createdAuthUser?: boolean }>(
+    '/api/admin/staff',
+    'admin-access-codes',
+    {
+      method: 'POST',
+      query: 'resource=staff',
+      body: payload,
+      includeAdminAuth: true,
+    }
+  );
+}
+
+export async function removeCodeManager(userId: string) {
+  return requestJson<{ removed: boolean }>(
+    '/api/admin/staff',
+    'admin-access-codes',
+    {
+      method: 'DELETE',
+      query: `resource=staff&userId=${encodeURIComponent(userId)}`,
       includeAdminAuth: true,
     }
   );

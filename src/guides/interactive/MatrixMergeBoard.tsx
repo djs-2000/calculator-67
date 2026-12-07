@@ -137,33 +137,56 @@ export const MatrixMergeBoard: React.FC = () => {
     [benchmark, readFirstPending]
   );
 
+  const initializeNewPhase = useCallback(() => {
+    setMatrix(seedMatrixEntry(seedMatrixEntry(initializeEmptyMatrix())));
+    setAccuracyRate(0);
+    setReadFirstPending(false);
+  }, []);
+
   useEffect(() => {
     const handleKeyInput = (e: KeyboardEvent) => {
-      if (readFirstPending) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (e.key === 'ArrowLeft' || e.key === 'a') {
+      const lower = e.key.toLowerCase();
+
+      if (lower === 'r') {
+        e.preventDefault();
+        initializeNewPhase();
+        return;
+      }
+
+      if (readFirstPending) {
+        if ((e.key === ' ' || e.key === 'Enter') && !(e.target instanceof HTMLButtonElement)) {
+          e.preventDefault();
+          setReadFirstPending(false);
+        }
+        return;
+      }
+
+      if (stalled && (e.key === ' ' || e.key === 'Enter') && !(e.target instanceof HTMLButtonElement)) {
+        e.preventDefault();
+        initializeNewPhase();
+        return;
+      }
+
+      if (e.key === 'ArrowLeft' || lower === 'a') {
         e.preventDefault();
         executeMatrixShift('left');
-      } else if (e.key === 'ArrowRight' || e.key === 'd') {
+      } else if (e.key === 'ArrowRight' || lower === 'd') {
         e.preventDefault();
         executeMatrixShift('right');
-      } else if (e.key === 'ArrowUp' || e.key === 'w') {
+      } else if (e.key === 'ArrowUp' || lower === 'w') {
         e.preventDefault();
         executeMatrixShift('up');
-      } else if (e.key === 'ArrowDown' || e.key === 's') {
+      } else if (e.key === 'ArrowDown' || lower === 's') {
         e.preventDefault();
         executeMatrixShift('down');
+      } else if (e.key === ' ') {
+        e.preventDefault();
       }
     };
     window.addEventListener('keydown', handleKeyInput);
     return () => window.removeEventListener('keydown', handleKeyInput);
-  }, [executeMatrixShift, readFirstPending]);
-
-  const initializeNewPhase = () => {
-    setMatrix(seedMatrixEntry(seedMatrixEntry(initializeEmptyMatrix())));
-    setAccuracyRate(0);
-    setReadFirstPending(false);
-  };
+  }, [executeMatrixShift, initializeNewPhase, readFirstPending, stalled]);
 
   return (
     <div
